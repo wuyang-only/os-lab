@@ -1,0 +1,26 @@
+// 阿里云 Maven 镜像（加速 AGP / AndroidX / Kotlin 依赖下载）
+// 安装位置: C:\Users\<你>\.gradle\init.gradle
+// 作用: 给所有工程补充国内镜像，避免直连 dl.google.com 超时。
+// 项目内 settings.gradle.kts 已经声明了同样的镜像，这里是"兜底"，
+// 保证新建的工程（还没来得及配置镜像时）也能正常构建。
+def ALIYUN = 'https://maven.aliyun.com/repository'
+
+settingsEvaluated { settings ->
+    settings.pluginManagement {
+        repositories {
+            maven { url "$ALIYUN/gradle-plugin" }
+            maven { url "$ALIYUN/google" }
+            maven { url "$ALIYUN/public" }
+            gradlePluginPortal()
+            google()
+        }
+    }
+}
+
+allprojects { p ->
+    p.buildscript.repositories {
+        maven { url "$ALIYUN/google" }
+        maven { url "$ALIYUN/public" }
+        maven { url "$ALIYUN/gradle-plugin" }
+    }
+}

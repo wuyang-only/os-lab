@@ -1,0 +1,74 @@
+# FaceLivenessApp — 轻量化 AI 人脸检测 / 识别 / 活体检测（Android）
+
+《操作系统》综合实验项目：在 Android 真机上离线完成 **人脸检测 → 活体检测 → 身份识别**，
+并通过真实的进程、线程、Binder IPC 与 Semaphore 机制体现操作系统核心概念。
+
+## 当前进度
+
+| 阶段 | 状态 |
+|---|---|
+| 环境搭建（Studio / SDK / JDK / Gradle / Python） | ✅ 完成 |
+| 工程骨架 + 可编译 APK | ✅ 完成（`app-debug.apk`，45 MB） |
+| 前置摄像头 CameraX 预览 | ⬜ 待做（第 1–2 周） |
+| SCRFD 人脸检测 | ⬜ 待做 |
+| EdgeFace 识别 + 注册 | ⬜ 待做 |
+| MiniFASNet 活体 | ⬜ 待做 |
+| 双进程 Binder + Semaphore | ⬜ 待做 |
+
+## 环境要求（本机已装好）
+
+| 项 | 版本 / 位置 |
+|---|---|
+| Android Studio | 2025.1.2.12　`D:\Android\android-studio` |
+| JDK | OpenJDK 21.0.6（Studio 内置 JBR） |
+| Android SDK | `D:\Android\Sdk`（platform-tools 37.0.3、platform android-36、build-tools 36.0.0） |
+| Gradle | 8.14　`D:\Android\tools\gradle\gradle-8.14` |
+| AGP / Kotlin | 8.13.2 / 2.4.21 |
+| compileSdk / minSdk / targetSdk | 36 / 26 / 36（只打 `arm64-v8a`） |
+| Python | 3.13.9 venv　`D:\Android\venvs\facelab` |
+
+详细安装记录与还原方法见 [docs/01-环境安装记录.md](docs/01-环境安装记录.md)，
+实施路线见 [docs/00-环境与实施路线.md](docs/00-环境与实施路线.md)。
+
+## 构建
+
+```powershell
+# 命令行（推荐，脚本已处理好 JAVA_HOME）
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Install
+
+# 或打开 Android Studio 直接 Run
+```
+
+产物：`app\build\outputs\apk\debug\app-debug.apk`
+
+## 自检
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\check_env.ps1
+```
+
+## 目录
+
+```
+app/src/main/
+  java/com/example/faceapp/   源码（后续按 camera/core/detector/... 拆分）
+  res/                        布局与资源
+  assets/models/              三个 ONNX 模型（待放入）
+docs/                         实验文档
+tools/                        构建、自检、模型转换脚本
+```
+
+## 模型来源
+
+| 模型 | 仓库 | 状态 |
+|---|---|---|
+| SCRFD-500M-KPS | https://github.com/deepinsight/insightface | 待下载 |
+| EdgeFace-XXS | https://github.com/otroshi/edgeface | 待下载 |
+| MiniFASNetV2 | https://github.com/minivision-ai/Silent-Face-Anti-Spoofing | 待下载 |
+
+三个仓库许可证不同，交付时随代码附转换脚本并在本文件标注来源与许可。
+
+## 已知限制
+
+- 仅支持 `arm64-v8a` 真机，模拟器不可用（无前摄、性能无参考价值）。
+- 依赖从阿里云镜像拉取；离线环境需预置 Gradle 缓存。
