@@ -17,6 +17,10 @@ lab3/task5_semaphore/producer_consumer_semaphore
 lab3/task6_monitor/producer_consumer_monitor
 lab3/task7_dining/dining_philosophers
 
+# 实验四 运行产物
+lab4/blockchain.txt
+__pycache__/
+
 # 编辑器与系统文件
 .vscode/
 .idea/

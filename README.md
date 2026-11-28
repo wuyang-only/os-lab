@@ -1,6 +1,6 @@
-# 操作系统实验：Git/Linux 基础、Makefile 与进程管理
+# 操作系统实验：Git/Linux、Makefile、进程与区块链
 
-本仓库用于《操作系统》实验一（Git 与 Linux 操作基础）、实验二（编译原理基础与文本编辑器）和实验三（进程管理与进程同步）的练习与过程记录。
+本仓库用于《操作系统》实验一（Git 与 Linux 操作基础）、实验二（编译原理基础与文本编辑器）、实验三（进程管理与进程同步）和实验四（简单区块链实现）的练习与过程记录。
 
 ## 实验环境
 
@@ -23,20 +23,23 @@ os-lab/
 │   ├── lab1-git.md      # 任务 1 步骤记录
 │   ├── lab1-linux.md    # 任务 2 步骤记录
 │   ├── lab2-makefile.md # 实验二步骤记录
-│   └── lab3-process.md  # 实验三步骤记录
+│   ├── lab3-process.md  # 实验三步骤记录
+│   └── lab4-blockchain.md # 实验四步骤记录
 ├── lab2/
 │   └── my_project/      # Makefile 示例工程
 │       ├── Makefile
 │       └── src/
-└── lab3/                # 进程管理与同步示例
-    ├── Makefile
-    ├── task1_process/
-    ├── task2_socket/
-    ├── task3_thread/
-    ├── task4_sched/
-    ├── task5_semaphore/
-    ├── task6_monitor/
-    └── task7_dining/
+├── lab3/                # 进程管理与同步示例
+│   ├── Makefile
+│   ├── task1_process/
+│   ├── task2_socket/
+│   ├── task3_thread/
+│   ├── task4_sched/
+│   ├── task5_semaphore/
+│   ├── task6_monitor/
+│   └── task7_dining/
+└── lab4/
+    └── simple_blockchain.py   # 简单区块链
 ```
 
 ## 任务 1 完成情况
@@ -82,6 +85,16 @@ os-lab/
 - [x] 任务 7：哲学家就餐问题，通过改变加锁顺序避免死锁
 
 详见 [docs/lab3-process.md](docs/lab3-process.md)，代码见 `lab3/`（进入目录执行 `make`）。
+
+## 实验四完成情况（简单区块链）
+
+- [x] 定义 Block 类（index、timestamp、data、previous_hash、hash）
+- [x] 用 SHA-256 计算区块哈希，哈希链逐块相连
+- [x] Blockchain 类实现建块、追加、打印与完整性校验
+- [x] 区块数据写入 `blockchain.txt`，启动时从文件恢复整条链
+- [x] 篡改区块数据后校验失败，验证哈希链的防篡改特性
+
+详见 [docs/lab4-blockchain.md](docs/lab4-blockchain.md)，代码见 `lab4/simple_blockchain.py`。
 
 ## 常用命令
 
