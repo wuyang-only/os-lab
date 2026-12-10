@@ -1,31 +1,215 @@
 package com.example.faceapp
 
-import android.os.Build
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.widget.ImageView
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.core.content.ContextCompat
+import com.example.faceapp.core.DetectedFace
+import com.example.faceapp.detector.ScrfdDetector
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
- * 环境自检页：验证工程能编译、安装、运行，并读取设备与模型信息。
- * 第 1 周把这里替换成 CameraX 预览页。
+ * 第 2 周：前置摄像头实时采集 + SCRFD 人脸检测 + 关键点/置信度绘制。
+ *
+ * 当前线程模型（第 5 周再拆成 UI/采集/推理三线程 + Semaphore 背压）：
+ *   - 单线程分析器上同步执行 采集→转换→推理→绘制，
+ *   - KEEP_ONLY_LATEST 丢弃来不及处理的帧。
  */
 class MainActivity : AppCompatActivity() {
+
+    private lateinit var imageView: ImageView
+    private lateinit var textStats: TextView
+
+    private var detector: ScrfdDetector? = null
+    private lateinit var analysisExecutor: ExecutorService
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var fps = 0f
+    private var detMs = 0f
+    private var lastFpsAt = 0L
+    private var frameCount = 0
+
+    private val boxPaint = Paint().apply {
+        style = Paint.Style.STROKE
+        color = Color.rgb(0, 255, 120)
+        strokeWidth = 4f
+        isAntiAlias = true
+    }
+    private val kpsPaint = Paint().apply {
+        style = Paint.Style.FILL
+        color = Color.rgb(255, 80, 80)
+        isAntiAlias = true
+    }
+    private val textPaint = Paint().apply {
+        color = Color.WHITE
+        textSize = 28f
+        isAntiAlias = true
+    }
+
+    private val requestPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) loadModel() else textStats.text = "缺少摄像头权限，请在系统设置里授权"
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        val modelCount = runCatching { assets.list("models")?.size ?: 0 }.getOrDefault(0)
+        imageView = findViewById(R.id.imageView)
+        textStats = findViewById(R.id.textStats)
+        imageView.scaleX = -1f // 前摄镜像显示
 
-        findViewById<TextView>(R.id.textInfo).text = buildString {
-            appendLine("✅ 工程构建成功，环境可用")
-            appendLine()
-            appendLine("设备：${Build.MANUFACTURER} ${Build.MODEL}")
-            appendLine("系统：Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）")
-            appendLine("ABI：${Build.SUPPORTED_ABIS.joinToString(", ")}")
-            appendLine("assets/models 中模型文件：$modelCount 个")
-            appendLine()
-            appendLine("下一步：CameraX 前置预览 + ImageAnalysis")
+        analysisExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "camera-analysis")
         }
+
+        if (hasCameraPermission()) loadModel() else requestPermission.launch(Manifest.permission.CAMERA)
+    }
+
+    private fun hasCameraPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    private fun loadModel() {
+        textStats.text = "加载模型 det_500m.onnx …"
+        Thread({
+            try {
+                val bytes = assets.open("models/det_500m.onnx").use { it.readBytes() }
+                val det = ScrfdDetector(bytes)
+                detector = det
+                runOnUiThread { startCamera() }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    textStats.text = "模型加载失败：${e.message}"
+                }
+            }
+        }, "model-loader").start()
+    }
+
+    private fun startCamera() {
+        val analysis = ImageAnalysis.Builder()
+            .setTargetResolution(android.util.Size(640, 480))
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+            .build()
+        analysis.setAnalyzer(analysisExecutor, ::analyzeFrame)
+
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            val provider = future.get()
+            provider.unbindAll()
+            provider.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun analyzeFrame(proxy: ImageProxy) {
+        val det = detector ?: run { proxy.close(); return }
+        try {
+            val bitmap = imageProxyToBitmap(proxy)
+            val t0 = SystemClock.elapsedRealtime()
+            val faces = det.detect(bitmap)
+            detMs = (SystemClock.elapsedRealtime() - t0).toFloat()
+
+            val canvasBmp = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+            val canvas = Canvas(canvasBmp)
+            val scale = bitmap.width / 480f
+            boxPaint.strokeWidth = 3f * scale
+            kpsPaint.strokeWidth = 6f * scale
+            textPaint.textSize = 26f * scale
+            faces.forEach { drawFace(canvas, it) }
+
+            updateStats(faces.size)
+            mainHandler.post { imageView.setImageBitmap(canvasBmp) }
+        } finally {
+            proxy.close()
+        }
+    }
+
+    private fun drawFace(canvas: Canvas, face: DetectedFace) {
+        val b = face.box
+        canvas.drawRect(b.x1, b.y1, b.x2, b.y2, boxPaint)
+        canvas.drawText("%.2f".format(b.score), b.x1, b.y1 - 4f, textPaint)
+        for (i in 0 until 5) {
+            val x = face.landmarks[2 * i]
+            val y = face.landmarks[2 * i + 1]
+            canvas.drawCircle(x, y, kpsPaint.strokeWidth * 0.6f, kpsPaint)
+        }
+    }
+
+    private fun updateStats(faceCount: Int) {
+        frameCount++
+        val now = SystemClock.elapsedRealtime()
+        if (lastFpsAt == 0L) lastFpsAt = now
+        if (now - lastFpsAt >= 1000L) {
+            fps = frameCount * 1000f / (now - lastFpsAt)
+            frameCount = 0
+            lastFpsAt = now
+        }
+        textStats.text = buildString {
+            appendLine("人脸数：$faceCount")
+            appendLine("检测延迟：${detMs.toInt()} ms")
+            appendLine("有效 FPS：${"%.1f".format(fps)}")
+        }
+    }
+
+    /** RGBA_8888 帧 → Bitmap（按 rotationDegrees 旋转为正立）。 */
+    private fun imageProxyToBitmap(proxy: ImageProxy): Bitmap {
+        val w = proxy.width
+        val h = proxy.height
+        val plane = proxy.planes[0]
+        val buffer = plane.buffer
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+
+        val row = ByteArray(rowStride)
+        val pixels = IntArray(w * h)
+        var idx = 0
+        val capacity = buffer.capacity()
+        for (y in 0 until h) {
+            val rowStart = y * rowStride
+            val toRead = minOf(rowStride, capacity - rowStart)
+            if (toRead <= 0) break
+            buffer.position(rowStart)
+            buffer.get(row, 0, toRead)
+            for (x in 0 until w) {
+                val off = x * pixelStride
+                if (off + 3 >= toRead) continue
+                val r = row[off].toInt() and 0xFF
+                val g = row[off + 1].toInt() and 0xFF
+                val b = row[off + 2].toInt() and 0xFF
+                val a = row[off + 3].toInt() and 0xFF
+                pixels[idx++] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        var bitmap = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+
+        val rotation = proxy.imageInfo.rotationDegrees
+        if (rotation != 0) {
+            val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+            bitmap = Bitmap.createBitmap(bitmap, 0, 0, w, h, matrix, true)
+        }
+        return bitmap
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        analysisExecutor.shutdown()
+        detector?.close()
     }
 }

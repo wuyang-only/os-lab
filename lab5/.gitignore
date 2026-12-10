@@ -1,5 +1,6 @@
 *.iml
 .gradle/
+.kotlin/
 /local.properties
 .idea/
 .DS_Store
@@ -13,3 +14,9 @@
 *.hprof
 /tools/__pycache__/
 .venv/
+
+# 第三方参考源码与模型下载缓存（不进仓库）
+/refs/
+insightface-master.zip
+build_log.txt
+
