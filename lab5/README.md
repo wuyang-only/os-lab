@@ -10,11 +10,12 @@
 | 环境搭建（Studio / SDK / JDK / Gradle / Python） | ✅ 完成 |
 | 工程骨架 + 可编译 APK | ✅ 完成 |
 | 前置摄像头 CameraX 预览 | ✅ 完成（ImageAnalysis + 镜像显示） |
-| SCRFD 人脸检测（det_500m，解码 + NMS） | ✅ 完成（参考 insightface `scrfd.py`，官方样图已验证检出 6 人脸） |
-| 活体裁剪预处理（MiniFASNet 框外扩 2.7× → 80×80） | ✅ 完成（参考 Silent-Face-Anti-Spoofing） |
-| EdgeFace 识别 + 注册 | ⬜ 待做（第 3 周） |
+| SCRFD 人脸检测（det_500m，解码 + NMS） | ✅ 完成（官方样图验证检出 6 人脸） |
+| 活体裁剪预处理（MiniFASNet 框外扩 2.7× → 80×80） | ✅ 完成 |
+| EdgeFace-XXS 识别（5点对齐 + 512维特征 + 注册/匹配） | ✅ 完成（对齐误差 7.5e-9 验证） |
 | MiniFASNet 活体推理 | ⬜ 待做（第 4 周，预处理已就绪） |
 | 双进程 Binder + Semaphore | ⬜ 待做（第 5 周） |
+| 优化对照 + Perfetto | ⬜ 待做（第 6–7 周） |
 
 ## 环境要求（本机已装好）
 
