@@ -206,11 +206,13 @@ class MainActivity : AppCompatActivity() {
             frameCount = 0
             lastFpsAt = now
         }
-        textStats.text = buildString {
+        val text = buildString {
             appendLine("人脸：$faceCount  已注册：${store.size()}")
-            appendLine("$recText")
+            appendLine(recText)
             appendLine("检测 ${detMs.toInt()}ms · 识别 ${recMs.toInt()}ms · FPS ${"%.1f".format(fps)}")
         }
+        // 必须回到主线程改 UI，否则 requestLayout 不生效，TextView 高度不会增长（多行会被裁掉）
+        mainHandler.post { textStats.text = text }
     }
 
     private fun onRegister() {
