@@ -55,3 +55,10 @@ fun decodeKps(cx: Float, cy: Float, kpsDelta: FloatArray): FloatArray {
     }
     return out
 }
+
+/** 余弦相似度（两向量均已 L2 归一化时，等价于点积）。 */
+fun cosine(a: FloatArray, b: FloatArray): Float {
+    var dot = 0f
+    for (i in a.indices) dot += a[i] * b[i]
+    return dot
+}
