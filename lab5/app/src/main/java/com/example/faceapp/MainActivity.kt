@@ -1,6 +1,7 @@
 package com.example.faceapp
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -10,6 +11,7 @@ import android.graphics.Paint
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.widget.Button
 import android.widget.EditText
@@ -23,48 +25,63 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
-import com.example.faceapp.core.DetectedFace
-import com.example.faceapp.core.LivenessSmoother
 import com.example.faceapp.core.TemplateStore
-import com.example.faceapp.core.normCrop
-import com.example.faceapp.core.preprocessLiveness
-import com.example.faceapp.detector.ScrfdDetector
+import com.example.faceapp.engine.EngineOutput
+import com.example.faceapp.engine.FaceEngine
+import com.example.faceapp.engine.FaceOutcome
+import com.example.faceapp.engine.LocalEngine
+import com.example.faceapp.engine.RemoteEngine
 import com.example.faceapp.liveness.MiniFASNetDetector
-import com.example.faceapp.recognizer.EdgeFaceRecognizer
+import com.example.faceapp.metrics.SystemStats
+import com.example.faceapp.pipeline.FacePipeline
+import com.example.faceapp.sync.SemaphoreGate
+import com.example.faceapp.ui.DebugDialog
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 第 2–4 周：前摄实时 检测 → 活体 → 识别 → 注册/删除。
+ * 第 2–5 周主线：
+ *   采集(采集线程) → Semaphore 限流 → 推理线程池 → 引擎(单进程 或 :ai 双进程) → UI 线程绘制。
  *
- * 流水线顺序：SCRFD 检测 → 取最大人脸 → MiniFASNet 活体（不通过则跳过识别）→ EdgeFace 特征 → 余弦匹配。
- * 当前仍为单线程同步执行（第 5 周拆成 UI/采集/推理三线程 + Semaphore）。
+ * 三种线程严格分离：
+ *   - camera-analysis：CameraX 帧回调（生产者）
+ *   - infer-N：推理线程池（消费者）
+ *   - main：只更新 UI，绝不做推理
  */
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        const val PREFS = "facelab_prefs"
+        const val KEY_DUAL = "dual"
+        const val KEY_POOL = "pool"
+        const val KEY_BOUNDED = "bounded"
+        private const val REC_THRESHOLD = 0.4f
+    }
 
     private lateinit var imageView: ImageView
     private lateinit var textStats: TextView
     private lateinit var editName: EditText
 
-    private var detector: ScrfdDetector? = null
-    private var recognizer: EdgeFaceRecognizer? = null
-    private var liveness: MiniFASNetDetector? = null
-    private val store = TemplateStore()
-    private val liveSmoother = LivenessSmoother(5)
-
-    private lateinit var analysisExecutor: ExecutorService
+    private var engine: FaceEngine? = null
+    private var gate: SemaphoreGate? = null
+    private var inferenceExecutor: ExecutorService? = null
+    private val analysisExecutor: ExecutorService =
+        Executors.newSingleThreadExecutor { r -> Thread(r, "camera-analysis") }
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val requestSeq = AtomicLong(0)
+    private val threadSeq = AtomicInteger(0)
+    private val drawLock = Any()
 
+    private var dual = false
+    private var poolSize = 1
+    private var bounded = true
+
+    private val store = TemplateStore()
     private var fps = 0f
-    private var detMs = 0f
-    private var liveMs = 0f
-    private var recMs = 0f
     private var lastFpsAt = 0L
     private var frameCount = 0
-
-    private val recognitionThreshold = 0.4f
-    private val livenessThreshold = 0.5f
-    private val minFaceWidth = 40f
 
     @Volatile private var latestEmbedding: FloatArray? = null
 
@@ -87,7 +104,7 @@ class MainActivity : AppCompatActivity() {
 
     private val requestPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) loadModels() else textStats.text = "缺少摄像头权限，请在系统设置里授权"
+            if (granted) initEngine() else textStats.text = "缺少摄像头权限，请在系统设置里授权"
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -97,34 +114,51 @@ class MainActivity : AppCompatActivity() {
         imageView = findViewById(R.id.imageView)
         textStats = findViewById(R.id.textStats)
         editName = findViewById(R.id.editName)
-        imageView.scaleX = -1f // 前摄镜像显示
+        imageView.scaleX = -1f
+
+        val p = getSharedPreferences(PREFS, MODE_PRIVATE)
+        dual = p.getBoolean(KEY_DUAL, false)
+        poolSize = p.getInt(KEY_POOL, 1)
+        bounded = p.getBoolean(KEY_BOUNDED, true)
 
         findViewById<Button>(R.id.btnRegister).setOnClickListener { onRegister() }
         findViewById<Button>(R.id.btnDelete).setOnClickListener { onDelete() }
+        findViewById<Button>(R.id.btnDebug).setOnClickListener {
+            DebugDialog(this) { recreate() }.show()
+        }
 
-        analysisExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "camera-analysis") }
-
-        if (hasCameraPermission()) loadModels() else requestPermission.launch(Manifest.permission.CAMERA)
+        if (hasCameraPermission()) initEngine() else requestPermission.launch(Manifest.permission.CAMERA)
     }
 
     private fun hasCameraPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
-    private fun loadModels() {
-        textStats.text = "加载三个模型…"
-        Thread({
-            try {
-                val detBytes = assets.open("models/det_500m.onnx").use { it.readBytes() }
-                val recBytes = assets.open("models/edgeface_xxs.onnx").use { it.readBytes() }
-                val liveBytes = assets.open("models/minifasnet_v2.onnx").use { it.readBytes() }
-                detector = ScrfdDetector(detBytes)
-                recognizer = EdgeFaceRecognizer(recBytes)
-                liveness = MiniFASNetDetector(liveBytes)
-                runOnUiThread { startCamera() }
-            } catch (e: Exception) {
-                runOnUiThread { textStats.text = "模型加载失败：${e.message}" }
-            }
-        }, "model-loader").start()
+    private fun initEngine() {
+        SystemStats.modeName = if (dual) "双进程" else "单进程"
+        SystemStats.appPid = Process.myPid()
+        SystemStats.poolSize = poolSize
+        SystemStats.bounded = bounded
+        SystemStats.serviceConnected = false
+
+        gate = SemaphoreGate(poolSize, bounded)
+        inferenceExecutor = Executors.newFixedThreadPool(poolSize) { r ->
+            Thread(r, "infer-${threadSeq.incrementAndGet()}")
+        }
+
+        if (dual) {
+            engine = RemoteEngine(this)
+            startCamera()
+        } else {
+            textStats.text = "加载三个模型（单进程）…"
+            Thread({
+                try {
+                    engine = LocalEngine(assets)
+                    runOnUiThread { startCamera() }
+                } catch (e: Exception) {
+                    runOnUiThread { textStats.text = "模型加载失败：${e.message}" }
+                }
+            }, "model-loader").start()
+        }
     }
 
     private fun startCamera() {
@@ -143,106 +177,114 @@ class MainActivity : AppCompatActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    // ------------------------------------------------ 生产者：采集线程
+
     private fun analyzeFrame(proxy: ImageProxy) {
-        val det = detector ?: run { proxy.close(); return }
+        val eng = engine
+        val g = gate
+        val exec = inferenceExecutor
+        if (eng == null || g == null || exec == null) {
+            proxy.close()
+            return
+        }
+
+        val bitmap = imageProxyToBitmap(proxy)
+        proxy.close()
+
+        // 有界在途控制：拿不到许可就丢帧（不排队）
+        if (!g.tryAcquire()) {
+            g.recordDrop()
+            bitmap.recycle()
+            return
+        }
+
+        val reqId = requestSeq.incrementAndGet()
         try {
-            val bitmap = imageProxyToBitmap(proxy)
-
-            val t0 = SystemClock.elapsedRealtime()
-            val faces = det.detect(bitmap)
-            detMs = (SystemClock.elapsedRealtime() - t0).toFloat()
-
-            val largest = faces.maxByOrNull { it.box.area }
-            var liveText = "无人脸"
-            var recText = ""
-            var boxColor = Color.rgb(0, 255, 120)
-            var isLive = false
-
-            if (largest == null) {
-                liveSmoother.reset()
-                latestEmbedding = null
-                liveMs = 0f
-                recMs = 0f
-            } else {
-                // ---- 第 3 步：活体检测（在识别之前，攻击样本不做识别）----
-                if (largest.box.width < minFaceWidth) {
-                    liveText = "人脸太小（${largest.box.width.toInt()}px）"
-                    latestEmbedding = null
-                } else {
-                    val patch = preprocessLiveness(bitmap, largest.box.toXywh())
-                    val t2 = SystemClock.elapsedRealtime()
-                    val p = liveness?.predict(patch)
-                    liveMs = (SystemClock.elapsedRealtime() - t2).toFloat()
-                    if (p != null) {
-                        val smoothed = liveSmoother.push(p)
-                        val real = smoothed[MiniFASNetDetector.CLASS_REAL]
-                        isLive = real >= livenessThreshold
-                        liveText = if (isLive) {
-                            "活体：真人 ${"%.2f".format(real)}"
-                        } else {
-                            "活体：攻击 ${"%.2f".format(1f - real)}"
-                        }
-                        boxColor = if (isLive) Color.rgb(0, 255, 120) else Color.rgb(255, 60, 60)
-                    }
-                }
-
-                // ---- 第 4 步：识别（仅活体通过时）----
-                if (isLive) {
-                    val aligned = normCrop(bitmap, largest.landmarks)
-                    val t1 = SystemClock.elapsedRealtime()
-                    val emb = recognizer?.embed(aligned)
-                    recMs = (SystemClock.elapsedRealtime() - t1).toFloat()
-                    if (emb != null) {
-                        latestEmbedding = emb
-                        val m = store.match(emb)
-                        recText = when {
-                            m == null -> "识别：未知（模板库为空）"
-                            m.similarity >= recognitionThreshold ->
-                                "识别：${m.name}（${"%.2f".format(m.similarity)}）"
-                            else -> "识别：低于阈值 ${m.name} ${"%.2f".format(m.similarity)}"
-                        }
-                    }
-                } else {
-                    recText = "活体未通过 → 跳过识别"
-                    latestEmbedding = null
-                    recMs = 0f
+            exec.execute {
+                try {
+                    val out = eng.infer(bitmap, reqId)
+                    if (out.code == 0) g.recordProcessed() else SystemStats.lastError = out.message
+                    handleResult(out, bitmap)
+                } catch (e: Exception) {
+                    SystemStats.lastError = "推理异常：${e.message}"
+                } finally {
+                    g.release()
+                    bitmap.recycle()
                 }
             }
+        } catch (e: Exception) {
+            // 线程池已关闭等：必须释放许可，避免许可证泄漏
+            g.release()
+            bitmap.recycle()
+        }
+    }
 
-            val canvasBmp = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+    // ------------------------------------------------ 消费者结果 → UI
+
+    private fun handleResult(out: EngineOutput, bitmap: Bitmap) {
+        val faces = out.faces
+        val largest = faces.maxByOrNull { it.box.area }
+
+        var liveText = "无人脸"
+        var recText = ""
+        var boxColor = Color.rgb(0, 255, 120)
+        var isLive = false
+
+        if (largest == null) {
+            latestEmbedding = null
+        } else {
+            val lp = largest.liveProbs
+            if (lp.size >= 3) {
+                val real = lp[MiniFASNetDetector.CLASS_REAL]
+                isLive = real >= FacePipeline.LIVE_THRESHOLD
+                liveText = if (isLive) "活体：真人 ${"%.2f".format(real)}" else "活体：攻击 ${"%.2f".format(1f - real)}"
+                boxColor = if (isLive) Color.rgb(0, 255, 120) else Color.rgb(255, 60, 60)
+            } else {
+                liveText = if (largest.box.width < FacePipeline.MIN_FACE_WIDTH) "人脸太小" else "活体：待定"
+            }
+
+            if (largest.embedding.isNotEmpty()) {
+                latestEmbedding = largest.embedding
+                val m = store.match(largest.embedding)
+                recText = when {
+                    m == null -> "识别：未知（模板库为空）"
+                    m.similarity >= REC_THRESHOLD -> "识别：${m.name}（${"%.2f".format(m.similarity)}）"
+                    else -> "识别：低于阈值 ${m.name} ${"%.2f".format(m.similarity)}"
+                }
+            } else {
+                latestEmbedding = null
+                recText = if (isLive) "" else "活体未通过 → 跳过识别"
+            }
+        }
+
+        val canvasBmp = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+        synchronized(drawLock) {
             val canvas = Canvas(canvasBmp)
             val scale = bitmap.width / 480f
             boxPaint.strokeWidth = 3f * scale
             kpsPaint.strokeWidth = 6f * scale
             textPaint.textSize = 26f * scale
-            for (face in faces) {
-                val isLargest = face === largest
+            for (f in faces) {
+                val isLargest = f === largest
                 boxPaint.color = if (isLargest) boxColor else Color.rgb(0, 255, 120)
-                drawFace(canvas, face, if (isLargest) boxLabel(liveText, recText) else null)
+                drawFace(canvas, f, if (isLargest) (recText.ifEmpty { liveText }) else null)
             }
-
-            updateStats(faces.size, liveText, recText)
-            mainHandler.post { imageView.setImageBitmap(canvasBmp) }
-        } catch (e: Exception) {
-            mainHandler.post { textStats.text = "帧处理异常：${e.message}" }
-        } finally {
-            proxy.close()
         }
+
+        updateStats(faces.size, liveText, recText, out)
+        mainHandler.post { imageView.setImageBitmap(canvasBmp) }
     }
 
-    private fun boxLabel(liveText: String, recText: String): String =
-        if (recText.isEmpty()) liveText else "$liveText · $recText"
-
-    private fun drawFace(canvas: Canvas, face: DetectedFace, label: String?) {
-        val b = face.box
+    private fun drawFace(canvas: Canvas, f: FaceOutcome, label: String?) {
+        val b = f.box
         canvas.drawRect(b.x1, b.y1, b.x2, b.y2, boxPaint)
         if (label != null) canvas.drawText(label, b.x1, b.y1 - 4f, textPaint)
         for (i in 0 until 5) {
-            canvas.drawCircle(face.landmarks[2 * i], face.landmarks[2 * i + 1], kpsPaint.strokeWidth * 0.6f, kpsPaint)
+            canvas.drawCircle(f.landmarks[2 * i], f.landmarks[2 * i + 1], kpsPaint.strokeWidth * 0.6f, kpsPaint)
         }
     }
 
-    private fun updateStats(faceCount: Int, liveText: String, recText: String) {
+    private fun updateStats(faceCount: Int, liveText: String, recText: String, out: EngineOutput) {
         frameCount++
         val now = SystemClock.elapsedRealtime()
         if (lastFpsAt == 0L) lastFpsAt = now
@@ -251,15 +293,27 @@ class MainActivity : AppCompatActivity() {
             frameCount = 0
             lastFpsAt = now
         }
+
+        val g = gate
+        SystemStats.permits = g?.availablePermits() ?: -1
+        SystemStats.inFlight = g?.inFlight ?: 0
+        SystemStats.processed = g?.processed?.get() ?: 0
+        SystemStats.dropped = g?.dropped?.get() ?: 0
+        if (out.servicePid > 0) SystemStats.servicePid = out.servicePid
+
         val text = buildString {
-            appendLine("人脸：$faceCount  已注册：${store.size()}")
+            appendLine("${if (dual) "双进程" else "单进程"} · 推理进程 PID ${out.servicePid} · 本进程 ${Process.myPid()}")
+            appendLine("人脸 $faceCount · 已注册 ${store.size()} · 线程池 $poolSize · ${if (bounded) "有界" else "无限流"}")
             appendLine(liveText)
             if (recText.isNotEmpty()) appendLine(recText)
-            appendLine("检测 ${detMs.toInt()}ms · 活体 ${liveMs.toInt()}ms · 识别 ${recMs.toInt()}ms · FPS ${"%.1f".format(fps)}")
+            appendLine("检测 ${out.detMs} · 活体 ${out.liveMs} · 识别 ${out.recMs} ms · FPS ${"%.1f".format(fps)}")
+            appendLine("在途 ${g?.inFlight ?: 0} · 许可 ${g?.availablePermits() ?: -1} · 已处理 ${g?.processed?.get() ?: 0} · 丢帧 ${g?.dropped?.get() ?: 0}")
+            if (dual) appendLine("IPC ${SystemStats.ipcCount} 次 · 平均 ${"%.1f".format(SystemStats.ipcAvgMs)} ms")
         }
-        // 必须回到主线程改 UI，否则 requestLayout 不生效（多行会被裁掉）
         mainHandler.post { textStats.text = text }
     }
+
+    // ------------------------------------------------ 注册 / 删除
 
     private fun onRegister() {
         val emb = latestEmbedding
@@ -282,11 +336,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun toast(msg: String) {
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-    }
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
-    /** RGBA_8888 帧 → Bitmap（按 rotationDegrees 旋转为正立）。 */
+    // ------------------------------------------------ 帧转换
+
     private fun imageProxyToBitmap(proxy: ImageProxy): Bitmap {
         val w = proxy.width
         val h = proxy.height
@@ -328,8 +381,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         analysisExecutor.shutdown()
-        detector?.close()
-        recognizer?.close()
-        liveness?.close()
+        inferenceExecutor?.shutdown()
+        engine?.close()
     }
 }

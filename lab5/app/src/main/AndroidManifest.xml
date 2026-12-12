@@ -22,6 +22,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 独立 AI 推理服务进程 -->
+        <service
+            android:name=".service.FaceEngineService"
+            android:exported="false"
+            android:process=":ai" />
     </application>
 
 </manifest>

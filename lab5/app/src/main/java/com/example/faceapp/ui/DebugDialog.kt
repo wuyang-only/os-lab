@@ -1,0 +1,144 @@
+package com.example.faceapp.ui
+
+import android.app.Dialog
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import com.example.faceapp.MainActivity
+import com.example.faceapp.R
+import com.example.faceapp.ipc.IFaceEngine
+import com.example.faceapp.metrics.SystemStats
+import com.example.faceapp.service.FaceEngineService
+
+/**
+ * "系统运行状态 / 调试"面板（对话框形式，保证主界面不被 onStop，统计数据实时刷新）。
+ */
+class DebugDialog(
+    private val activity: AppCompatActivity,
+    private val onConfigChanged: () -> Unit,
+) : Dialog(activity) {
+
+    private lateinit var text: TextView
+    private val handler = Handler(Looper.getMainLooper())
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            render()
+            handler.postDelayed(this, 500)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.dialog_debug)
+        window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+        window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+        text = findViewById(R.id.textDebug)
+
+        findViewById<Button>(R.id.btnMode).setOnClickListener {
+            val p = activity.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+            p.edit().putBoolean(MainActivity.KEY_DUAL, !p.getBoolean(MainActivity.KEY_DUAL, false)).apply()
+            dismiss()
+            onConfigChanged()
+        }
+
+        findViewById<Button>(R.id.btnPool).setOnClickListener {
+            val p = activity.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+            val cur = p.getInt(MainActivity.KEY_POOL, 1)
+            val next = when (cur) { 1 -> 2; 2 -> 4; else -> 1 }
+            p.edit().putInt(MainActivity.KEY_POOL, next).apply()
+            dismiss()
+            onConfigChanged()
+        }
+
+        findViewById<Button>(R.id.btnBounded).setOnClickListener {
+            val p = activity.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+            p.edit().putBoolean(MainActivity.KEY_BOUNDED, !p.getBoolean(MainActivity.KEY_BOUNDED, true)).apply()
+            dismiss()
+            onConfigChanged()
+        }
+
+        findViewById<Button>(R.id.btnKill).setOnClickListener { killServiceForTest() }
+        findViewById<Button>(R.id.btnReset).setOnClickListener { SystemStats.resetIpc() }
+        findViewById<Button>(R.id.btnClose).setOnClickListener { dismiss() }
+    }
+
+    /** 绑定到 :ai 服务并让它自杀，用于验证断连/重连（也可用 adb shell am force-stop 整包）。 */
+    private fun killServiceForTest() {
+        val intent = Intent(activity, FaceEngineService::class.java)
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                val stub = IFaceEngine.Stub.asInterface(service)
+                runCatching { stub?.crashForTest() }
+                runCatching { activity.unbindService(this) }
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) = Unit
+        }
+        runCatching { activity.bindService(intent, conn, Context.BIND_AUTO_CREATE) }
+    }
+
+    private fun render() {
+        val s = SystemStats
+        val rt = Runtime.getRuntime()
+        val heapMb = (rt.totalMemory() - rt.freeMemory()) / 1024 / 1024
+        val maxMb = rt.maxMemory() / 1024 / 1024
+
+        text.text = buildString {
+            appendLine("===== 进程 =====")
+            appendLine("模式：${s.modeName}")
+            appendLine("主进程 PID：${s.appPid}")
+            appendLine("推理进程 PID：${s.servicePid}")
+            appendLine("服务连接：${if (s.serviceConnected) "已连接" else "未连接/重连中"}")
+            appendLine()
+            appendLine("===== IPC（Binder）=====")
+            appendLine("请求次数：${s.ipcCount}")
+            appendLine("失败次数：${s.ipcErrors}")
+            appendLine("最近延迟：${s.ipcLastMs} ms")
+            appendLine("平均延迟：${"%.1f".format(s.ipcAvgMs)} ms")
+            appendLine("P50 延迟：${s.ipcP50Ms} ms")
+            if (s.lastError.isNotEmpty()) appendLine("最近错误：${s.lastError}")
+            appendLine()
+            appendLine("===== 同步（Semaphore，进程内）=====")
+            appendLine("策略：${if (s.bounded) "有界在途（许可=${s.poolSize}）" else "无限流（对照）"}")
+            appendLine("可用许可：${s.permits}")
+            appendLine("在途任务：${s.inFlight}")
+            appendLine("已处理帧：${s.processed}")
+            appendLine("丢弃帧：${s.dropped}")
+            appendLine()
+            appendLine("===== 线程 =====")
+            appendLine("UI：main")
+            appendLine("采集：camera-analysis")
+            appendLine("推理：infer-1 .. infer-${s.poolSize}")
+            appendLine("IPC ：ipc-call（双进程时）")
+            appendLine()
+            appendLine("===== 内存（本进程）=====")
+            appendLine("堆：$heapMb MB / $maxMb MB")
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        handler.post(ticker)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        handler.removeCallbacks(ticker)
+    }
+}

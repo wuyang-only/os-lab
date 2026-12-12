@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="#F2000000">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="14dp">
+
+        <TextView
+            android:id="@+id/textDebug"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:lineSpacingExtra="3dp"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
+            android:text="初始化…" />
+
+        <Button
+            android:id="@+id/btnMode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="切换单进程 / 双进程" />
+
+        <Button
+            android:id="@+id/btnPool"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="推理线程池：1 → 2 → 4" />
+
+        <Button
+            android:id="@+id/btnBounded"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="限流开关（有界 / 无限流）" />
+
+        <Button
+            android:id="@+id/btnKill"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="杀死推理服务（测试断连/重连）" />
+
+        <Button
+            android:id="@+id/btnReset"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="重置 IPC 统计" />
+
+        <Button
+            android:id="@+id/btnClose"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="关闭" />
+
+    </LinearLayout>
+</ScrollView>
