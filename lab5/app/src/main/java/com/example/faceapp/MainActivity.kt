@@ -96,11 +96,6 @@ class MainActivity : AppCompatActivity() {
         color = Color.rgb(255, 80, 80)
         isAntiAlias = true
     }
-    private val textPaint = Paint().apply {
-        color = Color.WHITE
-        textSize = 28f
-        isAntiAlias = true
-    }
 
     private val requestPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -263,11 +258,9 @@ class MainActivity : AppCompatActivity() {
             val scale = bitmap.width / 480f
             boxPaint.strokeWidth = 3f * scale
             kpsPaint.strokeWidth = 6f * scale
-            textPaint.textSize = 26f * scale
             for (f in faces) {
-                val isLargest = f === largest
-                boxPaint.color = if (isLargest) boxColor else Color.rgb(0, 255, 120)
-                drawFace(canvas, f, if (isLargest) (recText.ifEmpty { liveText }) else null)
+                boxPaint.color = if (f === largest) boxColor else Color.rgb(0, 255, 120)
+                drawFace(canvas, f)
             }
         }
 
@@ -275,10 +268,9 @@ class MainActivity : AppCompatActivity() {
         mainHandler.post { imageView.setImageBitmap(canvasBmp) }
     }
 
-    private fun drawFace(canvas: Canvas, f: FaceOutcome, label: String?) {
+    private fun drawFace(canvas: Canvas, f: FaceOutcome) {
         val b = f.box
         canvas.drawRect(b.x1, b.y1, b.x2, b.y2, boxPaint)
-        if (label != null) canvas.drawText(label, b.x1, b.y1 - 4f, textPaint)
         for (i in 0 until 5) {
             canvas.drawCircle(f.landmarks[2 * i], f.landmarks[2 * i + 1], kpsPaint.strokeWidth * 0.6f, kpsPaint)
         }
@@ -380,8 +372,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        // 先停采集，再等在途推理结束，最后才能关闭 ONNX 会话；
+        // 否则 session.close() 与正在执行的 session.run() 并发会导致 native 崩溃（SIGSEGV）。
         analysisExecutor.shutdown()
-        inferenceExecutor?.shutdown()
+        inferenceExecutor?.let { exec ->
+            exec.shutdown()
+            runCatching { exec.awaitTermination(3, java.util.concurrent.TimeUnit.SECONDS) }
+        }
         engine?.close()
     }
 }
