@@ -20,3 +20,6 @@
 insightface-master.zip
 build_log.txt
 
+# Perfetto trace 等大文件产物
+/artifacts/
+

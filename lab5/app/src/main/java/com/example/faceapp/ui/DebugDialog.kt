@@ -18,6 +18,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.example.faceapp.MainActivity
 import com.example.faceapp.R
 import com.example.faceapp.ipc.IFaceEngine
+import com.example.faceapp.metrics.FrameStats
 import com.example.faceapp.metrics.SystemStats
 import com.example.faceapp.service.FaceEngineService
 
@@ -75,6 +76,10 @@ class DebugDialog(
 
         findViewById<Button>(R.id.btnKill).setOnClickListener { killServiceForTest() }
         findViewById<Button>(R.id.btnReset).setOnClickListener { SystemStats.resetIpc() }
+        findViewById<Button>(R.id.btnClearTrace).setOnClickListener {
+            FrameStats.resetCsv(activity)
+            SystemStats.resetIpc()
+        }
         findViewById<Button>(R.id.btnClose).setOnClickListener { dismiss() }
     }
 
@@ -112,7 +117,21 @@ class DebugDialog(
             appendLine("最近延迟：${s.ipcLastMs} ms")
             appendLine("平均延迟：${"%.1f".format(s.ipcAvgMs)} ms")
             appendLine("P50 延迟：${s.ipcP50Ms} ms")
+            appendLine("-- 拆分 --")
+            appendLine("JPEG 编码：平均 ${"%.1f".format(s.ipcEncodeAvg)} · P50 ${s.ipcEncodeP50} ms")
+            appendLine("传输 send→recv：平均 ${"%.1f".format(s.ipcTransferAvg)} · P50 ${s.ipcTransferP50} ms")
+            appendLine("服务 recv→done：平均 ${"%.1f".format(s.ipcServiceAvg)} · P50 ${s.ipcServiceP50} ms（含解码+推理）")
             if (s.lastError.isNotEmpty()) appendLine("最近错误：${s.lastError}")
+            appendLine()
+            appendLine("===== 每帧五段耗时（P50 / P95）=====")
+            val p50 = FrameStats.p50
+            val p95 = FrameStats.p95
+            appendLine("总延迟  ：${p50[0]} / ${p95[0]} ms")
+            appendLine("排队    ：${p50[1]} / ${p95[1]} ms")
+            appendLine("推理    ：${p50[2]} / ${p95[2]} ms")
+            appendLine("UI 渲染 ：${p50[3]} / ${p95[3]} ms")
+            appendLine("样本数  ：${FrameStats.count}")
+            appendLine("CSV     ：${FrameStats.csvPath}")
             appendLine()
             appendLine("===== 同步（Semaphore，进程内）=====")
             appendLine("策略：${if (s.bounded) "有界在途（许可=${s.poolSize}）" else "无限流（对照）"}")

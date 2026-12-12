@@ -52,6 +52,12 @@
             android:text="重置 IPC 统计" />
 
         <Button
+            android:id="@+id/btnClearTrace"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="清空耗时数据（重新记录 CSV）" />
+
+        <Button
             android:id="@+id/btnClose"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

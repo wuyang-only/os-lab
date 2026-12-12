@@ -1,7 +1,6 @@
 package com.example.faceapp
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -13,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import android.os.Trace
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
@@ -32,23 +32,23 @@ import com.example.faceapp.engine.FaceOutcome
 import com.example.faceapp.engine.LocalEngine
 import com.example.faceapp.engine.RemoteEngine
 import com.example.faceapp.liveness.MiniFASNetDetector
+import com.example.faceapp.metrics.FrameStats
 import com.example.faceapp.metrics.SystemStats
 import com.example.faceapp.pipeline.FacePipeline
 import com.example.faceapp.sync.SemaphoreGate
 import com.example.faceapp.ui.DebugDialog
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.sqrt
 
 /**
- * 第 2–5 周主线：
- *   采集(采集线程) → Semaphore 限流 → 推理线程池 → 引擎(单进程 或 :ai 双进程) → UI 线程绘制。
+ * 第 2–6 周主线：
+ *   采集(camera-analysis) → Semaphore 限流 → 推理线程池(infer-N) → 引擎(单进程/双进程) → UI(main)
  *
- * 三种线程严格分离：
- *   - camera-analysis：CameraX 帧回调（生产者）
- *   - infer-N：推理线程池（消费者）
- *   - main：只更新 UI，绝不做推理
+ * 第 6 周：每帧五段埋点（t0..t4）+ Trace 打点 + P50/P95 + CSV 落盘。
  */
 class MainActivity : AppCompatActivity() {
 
@@ -58,6 +58,8 @@ class MainActivity : AppCompatActivity() {
         const val KEY_POOL = "pool"
         const val KEY_BOUNDED = "bounded"
         private const val REC_THRESHOLD = 0.4f
+        /** 注册时用最近多少帧特征做平均 */
+        private const val REGISTER_FRAMES = 5
     }
 
     private lateinit var imageView: ImageView
@@ -79,11 +81,12 @@ class MainActivity : AppCompatActivity() {
     private var bounded = true
 
     private val store = TemplateStore()
+    /** 最近若干帧的活体通过特征，用于多帧平均注册 */
+    private val liveEmbeddings = ArrayDeque<FloatArray>()
+
     private var fps = 0f
     private var lastFpsAt = 0L
     private var frameCount = 0
-
-    @Volatile private var latestEmbedding: FloatArray? = null
 
     private val boxPaint = Paint().apply {
         style = Paint.Style.STROKE
@@ -115,6 +118,8 @@ class MainActivity : AppCompatActivity() {
         dual = p.getBoolean(KEY_DUAL, false)
         poolSize = p.getInt(KEY_POOL, 1)
         bounded = p.getBoolean(KEY_BOUNDED, true)
+
+        FrameStats.init(this)
 
         findViewById<Button>(R.id.btnRegister).setOnClickListener { onRegister() }
         findViewById<Button>(R.id.btnDelete).setOnClickListener { onDelete() }
@@ -172,7 +177,7 @@ class MainActivity : AppCompatActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
-    // ------------------------------------------------ 生产者：采集线程
+    // ------------------------------------------------ 生产者：采集线程（t0 → t1）
 
     private fun analyzeFrame(proxy: ImageProxy) {
         val eng = engine
@@ -183,40 +188,60 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val reqId = requestSeq.incrementAndGet()
+        val t0 = SystemClock.elapsedRealtime()
+
+        Trace.beginSection("cam.convert")
         val bitmap = imageProxyToBitmap(proxy)
+        Trace.endSection()
         proxy.close()
 
-        // 有界在途控制：拿不到许可就丢帧（不排队）
         if (!g.tryAcquire()) {
             g.recordDrop()
             bitmap.recycle()
             return
         }
+        val t1 = SystemClock.elapsedRealtime() // 投递时刻
+        Trace.beginAsyncSection("frame", reqId.toInt())
 
-        val reqId = requestSeq.incrementAndGet()
         try {
             exec.execute {
+                val t2 = SystemClock.elapsedRealtime() // 推理开始
+                Trace.beginSection("infer.run")
+                val out = try {
+                    eng.infer(bitmap, reqId)
+                } finally {
+                    Trace.endSection()
+                }
+                val t3 = SystemClock.elapsedRealtime() // 推理结束
                 try {
-                    val out = eng.infer(bitmap, reqId)
                     if (out.code == 0) g.recordProcessed() else SystemStats.lastError = out.message
-                    handleResult(out, bitmap)
+                    handleResult(out, bitmap, reqId, t0, t1, t2, t3)
                 } catch (e: Exception) {
-                    SystemStats.lastError = "推理异常：${e.message}"
+                    SystemStats.lastError = "结果处理异常：${e.message}"
                 } finally {
                     g.release()
                     bitmap.recycle()
                 }
             }
         } catch (e: Exception) {
-            // 线程池已关闭等：必须释放许可，避免许可证泄漏
+            // 线程池已关闭：必须释放许可
             g.release()
             bitmap.recycle()
         }
     }
 
-    // ------------------------------------------------ 消费者结果 → UI
+    // ------------------------------------------------ 消费者结果 → UI（t3 → t4）
 
-    private fun handleResult(out: EngineOutput, bitmap: Bitmap) {
+    private fun handleResult(
+        out: EngineOutput,
+        bitmap: Bitmap,
+        reqId: Long,
+        t0: Long,
+        t1: Long,
+        t2: Long,
+        t3: Long,
+    ) {
         val faces = out.faces
         val largest = faces.maxByOrNull { it.box.area }
 
@@ -226,7 +251,7 @@ class MainActivity : AppCompatActivity() {
         var isLive = false
 
         if (largest == null) {
-            latestEmbedding = null
+            synchronized(liveEmbeddings) { liveEmbeddings.clear() }
         } else {
             val lp = largest.liveProbs
             if (lp.size >= 3) {
@@ -239,7 +264,11 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (largest.embedding.isNotEmpty()) {
-                latestEmbedding = largest.embedding
+                // 多帧缓冲：注册时取平均，降低单帧抖动
+                synchronized(liveEmbeddings) {
+                    liveEmbeddings.addLast(largest.embedding)
+                    while (liveEmbeddings.size > REGISTER_FRAMES) liveEmbeddings.removeFirst()
+                }
                 val m = store.match(largest.embedding)
                 recText = when {
                     m == null -> "识别：未知（模板库为空）"
@@ -247,8 +276,7 @@ class MainActivity : AppCompatActivity() {
                     else -> "识别：低于阈值 ${m.name} ${"%.2f".format(m.similarity)}"
                 }
             } else {
-                latestEmbedding = null
-                recText = if (isLive) "" else "活体未通过 → 跳过识别"
+                if (!isLive) recText = "活体未通过 → 跳过识别"
             }
         }
 
@@ -265,7 +293,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         updateStats(faces.size, liveText, recText, out)
-        mainHandler.post { imageView.setImageBitmap(canvasBmp) }
+
+        mainHandler.post {
+            Trace.beginSection("ui.render")
+            imageView.setImageBitmap(canvasBmp)
+            Trace.endSection()
+            val t4 = SystemClock.elapsedRealtime() // UI 显示完成
+            Trace.endAsyncSection("frame", reqId.toInt())
+            FrameStats.add(reqId, t4 - t0, t2 - t1, t3 - t2, t4 - t3)
+        }
     }
 
     private fun drawFace(canvas: Canvas, f: FaceOutcome) {
@@ -293,6 +329,8 @@ class MainActivity : AppCompatActivity() {
         SystemStats.dropped = g?.dropped?.get() ?: 0
         if (out.servicePid > 0) SystemStats.servicePid = out.servicePid
 
+        val p50 = FrameStats.p50
+        val p95 = FrameStats.p95
         val text = buildString {
             appendLine("${if (dual) "双进程" else "单进程"} · 推理进程 PID ${out.servicePid} · 本进程 ${Process.myPid()}")
             appendLine("人脸 $faceCount · 已注册 ${store.size()} · 线程池 $poolSize · ${if (bounded) "有界" else "无限流"}")
@@ -300,7 +338,9 @@ class MainActivity : AppCompatActivity() {
             if (recText.isNotEmpty()) appendLine(recText)
             appendLine("检测 ${out.detMs} · 活体 ${out.liveMs} · 识别 ${out.recMs} ms · FPS ${"%.1f".format(fps)}")
             appendLine("在途 ${g?.inFlight ?: 0} · 许可 ${g?.availablePermits() ?: -1} · 已处理 ${g?.processed?.get() ?: 0} · 丢帧 ${g?.dropped?.get() ?: 0}")
-            if (dual) appendLine("IPC ${SystemStats.ipcCount} 次 · 平均 ${"%.1f".format(SystemStats.ipcAvgMs)} ms")
+            appendLine("P50 总 ${p50[0]} · 排队 ${p50[1]} · 推理 ${p50[2]} · UI ${p50[3]} ms")
+            appendLine("P95 总 ${p95[0]} · 排队 ${p95[1]} · 推理 ${p95[2]} · UI ${p95[3]} ms")
+            if (dual) appendLine("IPC ${SystemStats.ipcCount} 次 · 传输 ${"%.1f".format(SystemStats.ipcTransferAvg)} · 推理 ${"%.1f".format(SystemStats.ipcServiceAvg)} ms")
         }
         mainHandler.post { textStats.text = text }
     }
@@ -308,14 +348,32 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------ 注册 / 删除
 
     private fun onRegister() {
-        val emb = latestEmbedding
-        if (emb == null) {
+        val samples = synchronized(liveEmbeddings) { liveEmbeddings.toList() }
+        if (samples.isEmpty()) {
             toast("未通过活体或未检测到人脸，无法注册")
             return
         }
+        val emb = averageEmbedding(samples)
         val name = editName.text.toString().trim().ifEmpty { "user_${store.size() + 1}" }
-        if (store.register(name, emb)) toast("已注册「$name」（共 ${store.size()} 人）")
-        else toast("名字「$name」已存在")
+        if (store.register(name, emb)) {
+            toast("已注册「$name」（${samples.size} 帧平均，共 ${store.size()} 人）")
+        } else {
+            toast("名字「$name」已存在")
+        }
+    }
+
+    /** 多帧特征平均后再 L2 归一化（各帧已是单位向量）。 */
+    private fun averageEmbedding(list: List<FloatArray>): FloatArray {
+        val dim = list[0].size
+        val sum = FloatArray(dim)
+        for (e in list) {
+            for (i in 0 until dim) sum[i] += e[i]
+        }
+        var norm = 0f
+        for (v in sum) norm += v * v
+        norm = sqrt(norm).coerceAtLeast(1e-12f)
+        for (i in 0 until dim) sum[i] /= norm
+        return sum
     }
 
     private fun onDelete() {
@@ -372,12 +430,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        // 先停采集，再等在途推理结束，最后才能关闭 ONNX 会话；
-        // 否则 session.close() 与正在执行的 session.run() 并发会导致 native 崩溃（SIGSEGV）。
+        // 先停采集，再等在途推理结束，最后才能关闭 ONNX 会话（避免 session.close 与 run 并发崩溃）
         analysisExecutor.shutdown()
         inferenceExecutor?.let { exec ->
             exec.shutdown()
-            runCatching { exec.awaitTermination(3, java.util.concurrent.TimeUnit.SECONDS) }
+            runCatching { exec.awaitTermination(3, TimeUnit.SECONDS) }
         }
         engine?.close()
     }

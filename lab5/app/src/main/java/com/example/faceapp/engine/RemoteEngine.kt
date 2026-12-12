@@ -93,17 +93,22 @@ class RemoteEngine(context: Context) : FaceEngine {
     override fun infer(bitmap: Bitmap, requestId: Long): EngineOutput {
         val s = stub ?: return error(EngineReply.CODE_NOT_READY, "推理服务未连接", requestId)
 
+        val tEnc0 = SystemClock.elapsedRealtime()
         val jpeg = ByteArrayOutputStream(64 * 1024).use { bos ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, 80, bos)
             bos.toByteArray()
         }
+        val encodeMs = SystemClock.elapsedRealtime() - tEnc0
         val sendTime = SystemClock.elapsedRealtime()
         val frame = FrameParcel(jpeg, bitmap.width, bitmap.height, requestId, sendTime)
 
         val future = callExecutor.submit<EngineReply> { s.infer(frame) }
         return try {
             val r = future.get(IPC_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            SystemStats.recordIpc(r.doneTimeMs - sendTime)
+            // 分段：编码（主进程）/ 传输 send→recv / 服务 recv→done（含解码+推理）
+            val transfer = (r.recvTimeMs - sendTime).coerceAtLeast(0)
+            val service = (r.doneTimeMs - r.recvTimeMs).coerceAtLeast(0)
+            SystemStats.recordIpc(r.doneTimeMs - sendTime, transfer, service, encodeMs)
             EngineOutput(
                 code = r.code,
                 message = r.message,
