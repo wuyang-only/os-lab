@@ -12,7 +12,8 @@ android {
 
     defaultConfig {
         applicationId = "com.example.faceapp"
-        minSdk = 26
+        // SharedMemory 需要 API 27+（第 7 周零拷贝优化）
+        minSdk = 27
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"

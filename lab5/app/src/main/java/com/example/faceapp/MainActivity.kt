@@ -25,6 +25,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import com.example.faceapp.config.AppConfig
 import com.example.faceapp.core.TemplateStore
 import com.example.faceapp.engine.EngineOutput
 import com.example.faceapp.engine.FaceEngine
@@ -53,10 +54,10 @@ import kotlin.math.sqrt
 class MainActivity : AppCompatActivity() {
 
     companion object {
-        const val PREFS = "facelab_prefs"
-        const val KEY_DUAL = "dual"
-        const val KEY_POOL = "pool"
-        const val KEY_BOUNDED = "bounded"
+        const val PREFS = AppConfig.PREFS
+        const val KEY_DUAL = AppConfig.KEY_DUAL
+        const val KEY_POOL = AppConfig.KEY_POOL
+        const val KEY_BOUNDED = AppConfig.KEY_BOUNDED
         private const val REC_THRESHOLD = 0.4f
         /** 注册时用最近多少帧特征做平均 */
         private const val REGISTER_FRAMES = 5
@@ -79,6 +80,10 @@ class MainActivity : AppCompatActivity() {
     private var dual = false
     private var poolSize = 1
     private var bounded = true
+    private var detSize = AppConfig.DET_SIZE_DEFAULT
+    private var skipFrames = AppConfig.SKIP_DEFAULT
+    private var transport = AppConfig.TRANSPORT_SHM
+    private var frameNo = 0L
 
     private val store = TemplateStore()
     /** 最近若干帧的活体通过特征，用于多帧平均注册 */
@@ -118,6 +123,9 @@ class MainActivity : AppCompatActivity() {
         dual = p.getBoolean(KEY_DUAL, false)
         poolSize = p.getInt(KEY_POOL, 1)
         bounded = p.getBoolean(KEY_BOUNDED, true)
+        detSize = p.getInt(AppConfig.KEY_DET_SIZE, AppConfig.DET_SIZE_DEFAULT)
+        skipFrames = p.getInt(AppConfig.KEY_SKIP, AppConfig.SKIP_DEFAULT)
+        transport = p.getString(AppConfig.KEY_TRANSPORT, AppConfig.TRANSPORT_SHM) ?: AppConfig.TRANSPORT_SHM
 
         FrameStats.init(this)
 
@@ -146,13 +154,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (dual) {
-            engine = RemoteEngine(this)
+            engine = RemoteEngine(this, useShm = transport == AppConfig.TRANSPORT_SHM)
             startCamera()
         } else {
             textStats.text = "加载三个模型（单进程）…"
             Thread({
                 try {
-                    engine = LocalEngine(assets)
+                    engine = LocalEngine(assets, detSize)
                     runOnUiThread { startCamera() }
                 } catch (e: Exception) {
                     runOnUiThread { textStats.text = "模型加载失败：${e.message}" }
@@ -190,6 +198,14 @@ class MainActivity : AppCompatActivity() {
 
         val reqId = requestSeq.incrementAndGet()
         val t0 = SystemClock.elapsedRealtime()
+
+        // 跳帧策略：只处理每 skipFrames 帧中的第 1 帧
+        frameNo++
+        if (skipFrames > 1 && frameNo % skipFrames != 0L) {
+            g.recordSkip()
+            proxy.close()
+            return
+        }
 
         Trace.beginSection("cam.convert")
         val bitmap = imageProxyToBitmap(proxy)
@@ -327,20 +343,21 @@ class MainActivity : AppCompatActivity() {
         SystemStats.inFlight = g?.inFlight ?: 0
         SystemStats.processed = g?.processed?.get() ?: 0
         SystemStats.dropped = g?.dropped?.get() ?: 0
+        SystemStats.skipped = g?.skipped?.get() ?: 0
         if (out.servicePid > 0) SystemStats.servicePid = out.servicePid
 
         val p50 = FrameStats.p50
         val p95 = FrameStats.p95
         val text = buildString {
-            appendLine("${if (dual) "双进程" else "单进程"} · 推理进程 PID ${out.servicePid} · 本进程 ${Process.myPid()}")
-            appendLine("人脸 $faceCount · 已注册 ${store.size()} · 线程池 $poolSize · ${if (bounded) "有界" else "无限流"}")
+            appendLine("${if (dual) "双进程" else "单进程"} · 推理 PID ${out.servicePid} · 本进程 ${Process.myPid()}")
+            appendLine("人脸 $faceCount · 已注册 ${store.size()} · 池 $poolSize · ${if (bounded) "有界" else "无限流"} · det=$detSize · 跳帧 ${skipFrames} · ${if (dual) if (transport == AppConfig.TRANSPORT_SHM) "共享内存" else "JPEG" else "—"}")
             appendLine(liveText)
             if (recText.isNotEmpty()) appendLine(recText)
             appendLine("检测 ${out.detMs} · 活体 ${out.liveMs} · 识别 ${out.recMs} ms · FPS ${"%.1f".format(fps)}")
-            appendLine("在途 ${g?.inFlight ?: 0} · 许可 ${g?.availablePermits() ?: -1} · 已处理 ${g?.processed?.get() ?: 0} · 丢帧 ${g?.dropped?.get() ?: 0}")
+            appendLine("在途 ${g?.inFlight ?: 0} · 许可 ${g?.availablePermits() ?: -1} · 处理 ${g?.processed?.get() ?: 0} · 丢帧 ${g?.dropped?.get() ?: 0} · 跳帧 ${g?.skipped?.get() ?: 0}")
             appendLine("P50 总 ${p50[0]} · 排队 ${p50[1]} · 推理 ${p50[2]} · UI ${p50[3]} ms")
             appendLine("P95 总 ${p95[0]} · 排队 ${p95[1]} · 推理 ${p95[2]} · UI ${p95[3]} ms")
-            if (dual) appendLine("IPC ${SystemStats.ipcCount} 次 · 传输 ${"%.1f".format(SystemStats.ipcTransferAvg)} · 推理 ${"%.1f".format(SystemStats.ipcServiceAvg)} ms")
+            if (dual) appendLine("IPC ${SystemStats.ipcCount} 次 · 编码 ${"%.1f".format(SystemStats.ipcEncodeAvg)} · 传输 ${"%.1f".format(SystemStats.ipcTransferAvg)} · 服务 ${"%.1f".format(SystemStats.ipcServiceAvg)} ms")
         }
         mainHandler.post { textStats.text = text }
     }

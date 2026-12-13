@@ -30,6 +30,7 @@ object SystemStats {
     @Volatile var inFlight: Int = 0
     @Volatile var processed: Long = 0
     @Volatile var dropped: Long = 0
+    @Volatile var skipped: Long = 0
 
     @Volatile var poolSize: Int = 1
     @Volatile var bounded: Boolean = true

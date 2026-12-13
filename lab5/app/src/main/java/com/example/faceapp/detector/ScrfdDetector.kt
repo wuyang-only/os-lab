@@ -18,18 +18,20 @@ import kotlin.math.min
  *
  * 模型：det_500m.onnx（9 个输出 = 3 stride × {score, bbox, kps}，2 anchors，5 关键点）。
  * 解码逻辑逐行对齐 insightface `python-package/insightface/model_zoo/scrfd.py`。
+ *
+ * @param inputSize 检测输入边长。640 为基线；320 可显著降低算力（第 7 周模型侧优化）。
  */
-class ScrfdDetector(modelBytes: ByteArray) {
+class ScrfdDetector(modelBytes: ByteArray, val inputSize: Int = 640) {
 
     companion object {
-        const val INPUT_SIZE = 640
         private val STRIDES = intArrayOf(8, 16, 32)
         private const val NUM_ANCHORS = 2
         private const val FMC = 3
         private const val MEAN = 127.5f
         private const val STD = 128.0f
-        private const val PLANE = INPUT_SIZE * INPUT_SIZE
     }
+
+    private val plane = inputSize * inputSize
 
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession =
@@ -37,25 +39,25 @@ class ScrfdDetector(modelBytes: ByteArray) {
 
     private val inputName: String = session.inputNames.iterator().next()
 
-    private val inputArray = FloatArray(3 * PLANE)
+    private val inputArray = FloatArray(3 * plane)
     private val inputBuffer: FloatBuffer =
-        ByteBuffer.allocateDirect(3 * PLANE * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        ByteBuffer.allocateDirect(3 * plane * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
 
     private val anchorCache = HashMap<Int, FloatArray>()
 
     var detectThreshold: Float = 0.5f
     var nmsThreshold: Float = 0.4f
 
-    /**
-     * 对一张（已旋转为正立方向的）Bitmap 做检测，返回原图坐标下的所有候选。
-     */
     fun detect(bitmap: Bitmap): List<DetectedFace> {
         val detScale = preprocessLetterbox(bitmap)
 
         inputBuffer.clear()
         inputBuffer.put(inputArray)
         inputBuffer.rewind()
-        val tensor = OnnxTensor.createTensor(env, inputBuffer, longArrayOf(1, 3, INPUT_SIZE.toLong(), INPUT_SIZE.toLong()))
+        val tensor = OnnxTensor.createTensor(
+            env, inputBuffer,
+            longArrayOf(1, 3, inputSize.toLong(), inputSize.toLong()),
+        )
         val result = try {
             session.run(mapOf(inputName to tensor))
         } finally {
@@ -74,31 +76,27 @@ class ScrfdDetector(modelBytes: ByteArray) {
 
     // ---------------------------------------------------------------- 预处理
 
-    /** letterbox + (x-127.5)/128，RGB 通道顺序，填充 inputArray，返回缩放比。 */
     private fun preprocessLetterbox(bitmap: Bitmap): Float {
         val imgW = bitmap.width
         val imgH = bitmap.height
         val pixels = IntArray(imgW * imgH)
         bitmap.getPixels(pixels, 0, imgW, 0, 0, imgW, imgH)
 
-        // 与 scrfd.py _detect_candidates 一致：保持宽高比，长边贴到 640
         val imRatio = imgH.toFloat() / imgW
         val newH: Int
         val newW: Int
         if (imRatio > 1f) {
-            newH = INPUT_SIZE
+            newH = inputSize
             newW = (newH / imRatio).toInt()
         } else {
-            newW = INPUT_SIZE
+            newW = inputSize
             newH = (newW * imRatio).toInt()
         }
         val detScale = newH.toFloat() / imgH
 
-        // 填充区：黑边 → 归一化后为 (0-127.5)/128
         val pad = (0f - MEAN) / STD
         inputArray.fill(pad)
 
-        // 双线性采样填充 letterbox 区域
         for (oy in 0 until newH) {
             val sy = oy.toFloat() * imgH / newH
             val y0 = min(sy.toInt(), imgH - 1)
@@ -119,10 +117,10 @@ class ScrfdDetector(modelBytes: ByteArray) {
                 val g = bilinear((p00 shr 8) and 0xFF, (p01 shr 8) and 0xFF, (p10 shr 8) and 0xFF, (p11 shr 8) and 0xFF, fx, fy)
                 val b = bilinear(p00 and 0xFF, p01 and 0xFF, p10 and 0xFF, p11 and 0xFF, fx, fy)
 
-                val off = oy * INPUT_SIZE + ox
+                val off = oy * inputSize + ox
                 inputArray[off] = (r - MEAN) / STD
-                inputArray[PLANE + off] = (g - MEAN) / STD
-                inputArray[2 * PLANE + off] = (b - MEAN) / STD
+                inputArray[plane + off] = (g - MEAN) / STD
+                inputArray[2 * plane + off] = (b - MEAN) / STD
             }
         }
         return detScale
@@ -137,7 +135,6 @@ class ScrfdDetector(modelBytes: ByteArray) {
     // ---------------------------------------------------------------- 解码
 
     private fun decode(result: OrtSession.Result, detScale: Float, imgW: Int, imgH: Int): List<DetectedFace> {
-        // Result 按图输出顺序迭代：score_8/16/32, bbox_8/16/32, kps_8/16/32
         val buffers = result.map { (it.value as OnnxTensor).floatBuffer }
 
         val candBoxes = ArrayList<FloatArray>()
@@ -146,8 +143,8 @@ class ScrfdDetector(modelBytes: ByteArray) {
 
         for (i in 0 until FMC) {
             val stride = STRIDES[i]
-            val h = INPUT_SIZE / stride
-            val w = INPUT_SIZE / stride
+            val h = inputSize / stride
+            val w = inputSize / stride
             val count = h * w * NUM_ANCHORS
 
             val scores = read(buffers[i], count)
@@ -203,9 +200,9 @@ class ScrfdDetector(modelBytes: ByteArray) {
         return a
     }
 
-    /** 预计算 anchor 中心（× stride，按 num_anchors 复制）。 */
     private fun getAnchors(stride: Int, h: Int, w: Int): FloatArray {
-        anchorCache[stride]?.let { return it }
+        val key = stride * 100000 + h
+        anchorCache[key]?.let { return it }
         val anchors = FloatArray(h * w * NUM_ANCHORS * 2)
         var idx = 0
         for (y in 0 until h) {
@@ -216,7 +213,7 @@ class ScrfdDetector(modelBytes: ByteArray) {
                 }
             }
         }
-        anchorCache[stride] = anchors
+        anchorCache[key] = anchors
         return anchors
     }
 }

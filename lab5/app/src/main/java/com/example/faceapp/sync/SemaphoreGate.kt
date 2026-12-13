@@ -21,6 +21,8 @@ class SemaphoreGate(private val permits: Int, private val bounded: Boolean = tru
 
     val processed = AtomicLong(0)
     val dropped = AtomicLong(0)
+    /** 主动跳帧数（第 7 周跳帧策略） */
+    val skipped = AtomicLong(0)
 
     /** 可用许可数；无限流模式返回 -1 */
     fun availablePermits(): Int = semaphore?.availablePermits() ?: -1
@@ -44,5 +46,9 @@ class SemaphoreGate(private val permits: Int, private val bounded: Boolean = tru
 
     fun recordProcessed() {
         processed.incrementAndGet()
+    }
+
+    fun recordSkip() {
+        skipped.incrementAndGet()
     }
 }

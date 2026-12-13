@@ -17,6 +17,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.example.faceapp.MainActivity
 import com.example.faceapp.R
+import com.example.faceapp.config.AppConfig
 import com.example.faceapp.ipc.IFaceEngine
 import com.example.faceapp.metrics.FrameStats
 import com.example.faceapp.metrics.SystemStats
@@ -75,6 +76,36 @@ class DebugDialog(
         }
 
         findViewById<Button>(R.id.btnKill).setOnClickListener { killServiceForTest() }
+
+        // 检测输入尺寸：服务加载模型时读取，需先杀服务再重建
+        findViewById<Button>(R.id.btnDetSize).setOnClickListener {
+            val p = activity.getSharedPreferences(AppConfig.PREFS, Context.MODE_PRIVATE)
+            val cur = p.getInt(AppConfig.KEY_DET_SIZE, AppConfig.DET_SIZE_DEFAULT)
+            val next = if (cur == 640) 320 else 640
+            p.edit().putInt(AppConfig.KEY_DET_SIZE, next).apply()
+            killServiceForTest()
+            handler.postDelayed({
+                dismiss()
+                onConfigChanged()
+            }, 1500)
+        }
+
+        findViewById<Button>(R.id.btnSkip).setOnClickListener {
+            val p = activity.getSharedPreferences(AppConfig.PREFS, Context.MODE_PRIVATE)
+            val cur = p.getInt(AppConfig.KEY_SKIP, AppConfig.SKIP_DEFAULT)
+            p.edit().putInt(AppConfig.KEY_SKIP, if (cur <= 1) 2 else 1).apply()
+            dismiss()
+            onConfigChanged()
+        }
+
+        findViewById<Button>(R.id.btnTransport).setOnClickListener {
+            val p = activity.getSharedPreferences(AppConfig.PREFS, Context.MODE_PRIVATE)
+            val cur = p.getString(AppConfig.KEY_TRANSPORT, AppConfig.TRANSPORT_SHM)
+            val next = if (cur == AppConfig.TRANSPORT_SHM) AppConfig.TRANSPORT_JPEG else AppConfig.TRANSPORT_SHM
+            p.edit().putString(AppConfig.KEY_TRANSPORT, next).apply()
+            dismiss()
+            onConfigChanged()
+        }
         findViewById<Button>(R.id.btnReset).setOnClickListener { SystemStats.resetIpc() }
         findViewById<Button>(R.id.btnClearTrace).setOnClickListener {
             FrameStats.resetCsv(activity)
@@ -110,6 +141,11 @@ class DebugDialog(
             appendLine("主进程 PID：${s.appPid}")
             appendLine("推理进程 PID：${s.servicePid}")
             appendLine("服务连接：${if (s.serviceConnected) "已连接" else "未连接/重连中"}")
+            val cfg = activity.getSharedPreferences(AppConfig.PREFS, Context.MODE_PRIVATE)
+            val detSize = cfg.getInt(AppConfig.KEY_DET_SIZE, AppConfig.DET_SIZE_DEFAULT)
+            val skip = cfg.getInt(AppConfig.KEY_SKIP, AppConfig.SKIP_DEFAULT)
+            val transport = cfg.getString(AppConfig.KEY_TRANSPORT, AppConfig.TRANSPORT_SHM)
+            appendLine("配置：det=$detSize · 跳帧 $skip · 传输 ${if (transport == AppConfig.TRANSPORT_SHM) "共享内存" else "JPEG"}")
             appendLine()
             appendLine("===== IPC（Binder）=====")
             appendLine("请求次数：${s.ipcCount}")
@@ -139,6 +175,7 @@ class DebugDialog(
             appendLine("在途任务：${s.inFlight}")
             appendLine("已处理帧：${s.processed}")
             appendLine("丢弃帧：${s.dropped}")
+            appendLine("主动跳帧：${s.skipped}")
             appendLine()
             appendLine("===== 线程 =====")
             appendLine("UI：main")

@@ -40,6 +40,24 @@
             android:text="限流开关（有界 / 无限流）" />
 
         <Button
+            android:id="@+id/btnDetSize"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="检测输入：640 → 320（会重启服务）" />
+
+        <Button
+            android:id="@+id/btnSkip"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="跳帧：1 → 2" />
+
+        <Button
+            android:id="@+id/btnTransport"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="传输：共享内存 ↔ JPEG" />
+
+        <Button
             android:id="@+id/btnKill"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

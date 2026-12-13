@@ -1,0 +1,29 @@
+package com.example.faceapp.config
+
+/** 运行配置（SharedPreferences 键）。主进程与 :ai 服务进程都读同一份。 */
+object AppConfig {
+    const val PREFS = "facelab_prefs"
+
+    /** 单进程 / 双进程 */
+    const val KEY_DUAL = "dual"
+
+    /** 推理线程池大小 1/2/4 */
+    const val KEY_POOL = "pool"
+
+    /** 是否启用 Semaphore 有界在途控制 */
+    const val KEY_BOUNDED = "bounded"
+
+    /** 检测输入边长：640（基线）或 320（模型侧优化） */
+    const val KEY_DET_SIZE = "det_size"
+
+    /** 跳帧：1=每帧都处理，2=每 2 帧处理 1 帧 */
+    const val KEY_SKIP = "skip"
+
+    /** 跨进程传输方式：shm（零拷贝）或 jpeg（基线） */
+    const val KEY_TRANSPORT = "transport"
+
+    const val DET_SIZE_DEFAULT = 640
+    const val SKIP_DEFAULT = 1
+    const val TRANSPORT_SHM = "shm"
+    const val TRANSPORT_JPEG = "jpeg"
+}

@@ -1,17 +1,23 @@
 package com.example.faceapp.ipc
 
 import android.os.Parcelable
+import android.os.SharedMemory
 import kotlinx.parcelize.Parcelize
 
 /**
  * 跨进程数据结构（Binder/AIDL 传输）。
- * 注意：只传必要的小数据（JPEG、框、关键点、活体概率、512 维特征），绝不传 Bitmap/整帧 RGBA
- * （640×480×4 ≈ 1.15MB，会超过 Binder 1MB 事务上限）。
+ *
+ * 传输方式二选一：
+ * - [shm] 非空：共享内存零拷贝（ARGB int 直接写/读，第 7 周优化）；
+ * - [jpeg] 非空：JPEG 压缩字节（基线方案，约 40–60 KB）。
+ *
+ * 绝不传 Bitmap 本身（Binder 1MB 事务上限）。
  */
 
 @Parcelize
 data class FrameParcel(
     val jpeg: ByteArray,
+    val shm: SharedMemory?,
     val width: Int,
     val height: Int,
     val requestId: Long,
