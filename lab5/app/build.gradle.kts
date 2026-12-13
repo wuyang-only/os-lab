@@ -16,15 +16,26 @@ android {
         minSdk = 27
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0"
 
         // 只打包 arm64-v8a，APK 体积和构建时间都减半（真机基本都是 arm64）
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
+    // 课程实验用的演示签名（密钥随仓库提供，切勿用于正式发布）
+    signingConfigs {
+        create("release") {
+            storeFile = rootProject.file("keystore/demo-release.jks")
+            storePassword = "facelab123"
+            keyAlias = "facelab"
+            keyPassword = "facelab123"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

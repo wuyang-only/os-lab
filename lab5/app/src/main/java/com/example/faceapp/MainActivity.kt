@@ -120,12 +120,12 @@ class MainActivity : AppCompatActivity() {
         imageView.scaleX = -1f
 
         val p = getSharedPreferences(PREFS, MODE_PRIVATE)
-        dual = p.getBoolean(KEY_DUAL, false)
+        dual = p.getBoolean(KEY_DUAL, AppConfig.DUAL_DEFAULT)
         poolSize = p.getInt(KEY_POOL, 1)
         bounded = p.getBoolean(KEY_BOUNDED, true)
         detSize = p.getInt(AppConfig.KEY_DET_SIZE, AppConfig.DET_SIZE_DEFAULT)
         skipFrames = p.getInt(AppConfig.KEY_SKIP, AppConfig.SKIP_DEFAULT)
-        transport = p.getString(AppConfig.KEY_TRANSPORT, AppConfig.TRANSPORT_SHM) ?: AppConfig.TRANSPORT_SHM
+        transport = p.getString(AppConfig.KEY_TRANSPORT, AppConfig.TRANSPORT_DEFAULT) ?: AppConfig.TRANSPORT_DEFAULT
 
         FrameStats.init(this)
 

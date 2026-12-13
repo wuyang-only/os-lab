@@ -22,8 +22,13 @@ object AppConfig {
     /** 跨进程传输方式：shm（零拷贝）或 jpeg（基线） */
     const val KEY_TRANSPORT = "transport"
 
-    const val DET_SIZE_DEFAULT = 640
+    const val DET_SIZE_DEFAULT = 320
     const val SKIP_DEFAULT = 1
     const val TRANSPORT_SHM = "shm"
     const val TRANSPORT_JPEG = "jpeg"
+
+    /** 默认双进程（可在调试页切换为单进程对比） */
+    const val DUAL_DEFAULT = true
+    /** 默认为优化后的配置：共享内存 + det320 */
+    const val TRANSPORT_DEFAULT = TRANSPORT_SHM
 }

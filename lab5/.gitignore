@@ -23,3 +23,7 @@ build_log.txt
 # Perfetto trace 等大文件产物
 /artifacts/
 
+# 发布包：只保留 release APK，调试版请本地 assembleDebug 构建
+!/dist/FaceLivenessApp-v1.0.0-release.apk
+/dist/*-debug.apk
+

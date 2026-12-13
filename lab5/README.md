@@ -1,91 +1,172 @@
-# FaceLivenessApp — 轻量化 AI 人脸检测 / 识别 / 活体检测（Android）
+# FaceLivenessApp — Android 端侧人脸检测 / 识别 / 活体检测
 
-《操作系统》综合实验项目：在 Android 真机上离线完成 **人脸检测 → 活体检测 → 身份识别**，
-并通过真实的进程、线程、Binder IPC 与 Semaphore 机制体现操作系统核心概念。
+面向《操作系统》综合实验的 Android 应用：**前置摄像头实时完成人脸检测 → 活体检测 → 身份识别**，
+三个深度学习模型全部在设备本地推理，并通过 **双进程 + Binder/AIDL + 线程池 + Semaphore 背压**
+体现操作系统的进程、线程与同步机制。
 
-## 当前进度
+- 语言：Kotlin｜推理：ONNX Runtime Mobile｜相机：CameraX
+- 模型：SCRFD-500M-KPS + EdgeFace-XXS + MiniFASNetV2（均转 ONNX）
+- 实测（vivo V2362A / Android 14）：**端到端 P50 91–109 ms，FPS 10–17**，全程离线
 
-| 阶段 | 状态 |
+![主界面](docs/截图-最优配置.png)
+
+## 功能
+
+| 功能 | 说明 |
 |---|---|
-| 环境搭建（Studio / SDK / JDK / Gradle / Python） | ✅ 完成 |
-| 工程骨架 + 可编译 APK | ✅ 完成 |
-| 前置摄像头 CameraX 预览 | ✅ 完成（ImageAnalysis + 镜像显示） |
-| SCRFD 人脸检测（det_500m，解码 + NMS） | ✅ 完成（官方样图验证检出 6 人脸） |
-| 活体裁剪预处理（MiniFASNet 框外扩 2.7× → 80×80） | ✅ 完成 |
-| EdgeFace-XXS 识别（5点对齐 + 512维特征 + 注册/匹配） | ✅ 完成（对齐误差 7.5e-9 验证） |
-| MiniFASNetV2 活体推理 | ✅ 完成（导出误差 1.7e-6；BGR 预处理经官方样例验证） |
-| 三模型串联（检测→活体→识别）+ 多帧平滑 | ✅ 完成（真机跑通） |
-| 双进程 Binder/AIDL + 单/双进程切换 | ✅ 真机验证（主进程 + `:ai` 两个 PID） |
-| 三线程分离 + 线程池 1/2/4 + 超时/重连 | ✅ 真机验证（服务 8382→10712 自动重连） |
-| Semaphore 有界在途控制 + 丢帧 + 状态展示 | ✅ 真机验证（许可/在途/已处理/丢帧） |
-| 系统状态/调试面板 | ✅ 完成（对话框形式，实时刷新） |
-| 五段埋点 + CSV + Perfetto / 基线数据 | ✅ 完成（docs/05） |
-| 多帧平均注册 + IPC 三段拆分 | ✅ 完成（相似度 0.34→0.93；Binder 仅 1.9ms） |
-| 优化对照（模型侧 + 系统侧） | ✅ 完成（docs/06：总延迟 175→109ms，FPS 6.2→10.8） |
-| 收尾：release APK / PPT / 演示 | ⬜ 待做（第 8 周） |
+| 实时人脸检测 | SCRFD-500M-KPS，输出人脸框 + 5 关键点 + 置信度 |
+| 活体检测 | MiniFASNetV2，区分真人 / 打印攻击 / 屏幕攻击，5 帧平滑 |
+| 人脸识别 | EdgeFace-XXS，5 点对齐 + 512 维特征 + 余弦匹配，支持注册/删除 |
+| 双进程架构 | 主进程（采集/UI/匹配） + `:ai` 进程（三模型推理），AIDL 通信 |
+| 有界并发 | Semaphore 控制"在途任务"，超限丢帧，杜绝延迟堆积 |
+| 系统状态面板 | PID / IPC 次数与时延 / 信号量许可 / 在途 / 丢帧 / P50·P95 / 内存 |
+| 可配置实验项 | 单/双进程、线程池 1/2/4、有界/无限流、检测输入 640/320、传输方式、跳帧 |
 
-> **优化结论**：共享内存替代 JPEG（-23ms）+ 检测输入 640→320（-43ms，召回不变）；
-> 并发推理是负优化（pool 1→4 延迟涨 3 倍）；跳帧只省资源不降延迟；
-> 背压策略（有界 vs 无限流）造成 16 倍延迟差距。详见 `docs/06-优化对照.md`。
+## 环境要求
 
-> **活体预处理要点**：MiniFASNet 输入是 **BGR、[0,255] float32**（不是 RGB、不是 /255）。
-> 用官方样例 `image_T1.jpg`(真人) / `image_F1.jpg`(打印攻击) 实测：BGR 两者都判对；
-> RGB 会把打印攻击判成真人(0.797)，属于安全失效。详见 `tools/validate_liveness.py`。
-
-## 环境要求（本机已装好）
-
-| 项 | 版本 / 位置 |
+| 项 | 要求 |
 |---|---|
-| Android Studio | 2025.1.2.12　`D:\Android\android-studio` |
-| JDK | OpenJDK 21.0.6（Studio 内置 JBR） |
-| Android SDK | `D:\Android\Sdk`（platform-tools 37.0.3、platform android-36、build-tools 36.0.0） |
-| Gradle | 8.14　`D:\Android\tools\gradle\gradle-8.14` |
-| AGP / Kotlin | 8.13.2 / 2.4.21 |
-| compileSdk / minSdk / targetSdk | 36 / 26 / 36（只打 `arm64-v8a`） |
-| Python | 3.13.9 venv　`D:\Android\venvs\facelab` |
+| 手机 | Android 8.1+（API 27+），arm64-v8a，带前置摄像头 |
+| 构建 | Android Studio 2025.1+ / JDK 17+ / AGP 8.13 / Gradle 8.14 / compileSdk 36 |
+| 依赖 | CameraX 1.7、ONNX Runtime Android 1.32、Coroutines 1.11 |
 
-详细安装记录与还原方法见 [docs/01-环境安装记录.md](docs/01-环境安装记录.md)，
-实施路线见 [docs/00-环境与实施路线.md](docs/00-环境与实施路线.md)。
+> 只打包 `arm64-v8a`：模拟器无法运行（无前摄、性能无参考价值）。
 
-## 构建
+## 快速开始
 
-```powershell
-# 命令行（推荐，脚本已处理好 JAVA_HOME）
-powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Install
+### 方式一：直接安装（推荐给验收）
 
-# 或打开 Android Studio 直接 Run
+```bash
+adb install dist/FaceLivenessApp-v1.0.0-release.apk
 ```
 
-产物：`app\build\outputs\apk\debug\app-debug.apk`
+或把 APK 传到手机点击安装（需允许"未知来源"）。首次打开会请求摄像头权限。
 
-## 自检
+### 方式二：源码构建
 
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\check_env.ps1
+```bash
+git clone <本仓库地址>
+cd <仓库目录>
+# 用 Android Studio 打开，或命令行：
+./gradlew assembleDebug        # 产物 app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleRelease      # 产物 app/build/outputs/apk/release/app-release.apk（已签名）
 ```
 
-## 目录
+> 国内网络建议保留 `settings.gradle.kts` 中的阿里云 Maven 镜像，否则拉取依赖会超时。
+> 仓库内 `keystore/demo-release.jks` 是**课程演示用**签名（口令 `facelab123`），请勿用于正式发布。
+
+## 使用说明（简版）
+
+1. 打开 App → 授权摄像头 → 屏幕显示前摄画面（镜像）。
+2. 正脸对准镜头：绿框出现，顶部显示 `活体：真人 0.9x`。
+3. 输入姓名 → 点「注册」→ 提示注册成功（默认取最近 5 帧特征平均）。
+4. 脸移开再回来 → 显示 `识别：姓名（0.9x）`。
+5. 用打印照片 / 另一块屏幕对着镜头 → 红框 + `活体：攻击`，并自动跳过识别。
+6. 点「调试」→ 查看进程/IPC/信号量/耗时统计，并可切换单双进程、线程池、检测尺寸等。
+
+完整操作与排障见 [docs/08-使用说明.md](docs/08-使用说明.md)。
+
+## 运行配置（调试面板可切换）
+
+| 配置 | 取值 | 默认 | 说明 |
+|---|---|---|---|
+| 单/双进程 | 单 / 双 | 双 | 双进程时模型在 `:ai` 进程 |
+| 推理线程池 | 1 / 2 / 4 | 1 | 实测 **1 最优**，并发反而变慢 |
+| 限流 | 有界 / 无限流 | 有界 | 无限流会导致延迟堆积（实测差 16 倍） |
+| 检测输入 | 640 / 320 | 320 | 320 省 25ms，召回不变 |
+| 传输方式 | 共享内存 / JPEG | 共享内存 | JPEG 多约 23ms 编解码开销 |
+| 跳帧 | 1 / 2 | 1 | 只省 CPU，不降延迟 |
+
+## 性能数据（同一手机、固定模型与输入尺寸）
+
+| 配置（双进程 · pool1 · 有界） | 总延迟 P50 | P95 | 推理 P50 | FPS |
+|---|---|---|---|---|
+| 基线：JPEG + det640 | 175 ms | 214 ms | 139 ms | 6.2 |
+| 共享内存 + det640 | 152 ms | 190 ms | 109 ms | 6.8 |
+| **共享内存 + det320（默认）** | **109 ms** | **136 ms** | **73 ms** | **10.8** |
+| 单进程 det320 | 117 ms | 137 ms | 71 ms | — |
+| 无限流 pool4（反例） | 1823 ms | 4737 ms | 294 ms | 4.5 |
+
+详细对照与结论见 [docs/06-优化对照.md](docs/06-优化对照.md)。
+
+## 架构
+
+```
+主进程                                     :ai 进程
+┌──────────────────────────────┐          ┌──────────────────────────┐
+│ main：只更新 UI               │          │ FaceEngineService        │
+│ camera-analysis：帧→Bitmap    │  Binder  │  ScrfdDetector           │
+│   ↓ Semaphore.tryAcquire()    │ ───────► │  MiniFASNetDetector      │
+│ infer-N：engine.infer()       │  AIDL    │  EdgeFaceRecognizer      │
+│   ↓ release() in finally      │ ◄─────── │  + LivenessSmoother      │
+│ ipc-call：2s 超时控制          │ 共享内存  │                          │
+└──────────────────────────────┘          └──────────────────────────┘
+```
+
+- AIDL 接口：`app/src/main/aidl/.../IFaceEngine.aidl`
+- 传输：`SharedMemory` 传整帧 ARGB（零拷贝），JPEG 作为对照/兜底
+- 故障恢复：`onServiceDisconnected` + `linkToDeath`，1.5 s 自动重连
+
+## 模型来源与许可
+
+| 模型 | 来源 | 用途 | 许可 |
+|---|---|---|---|
+| det_500m.onnx（SCRFD-500M-KPS） | [insightface](https://github.com/deepinsight/insightface) | 检测 + 5 关键点 | 模型仅限**非商用研究** |
+| edgeface_xxs.onnx | [EdgeFace](https://github.com/otroshi/edgeface) | 512 维人脸特征 | 见上游 LICENSE |
+| minifasnet_v2.onnx | [Silent-Face-Anti-Spoofing](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing) | 活体分类 | Apache-2.0 |
+
+三个模型均由 `tools/` 下的脚本从官方权重转换而来（`export_edgeface.py` / `export_minifas.py`），
+仓库同时提供模型与转换脚本，便于复现。**本项目仅用于课程学习，禁止商用。**
+
+## 目录结构
 
 ```
 app/src/main/
-  java/com/example/faceapp/   源码（后续按 camera/core/detector/... 拆分）
-  res/                        布局与资源
-  assets/models/              三个 ONNX 模型（待放入）
-docs/                         实验文档
-tools/                        构建、自检、模型转换脚本
+  aidl/             IFaceEngine.aidl
+  java/com/example/faceapp/
+    camera 能力由 MainActivity 承担（采集/投递/绘制）
+    core/           Types、FaceMath、ImageOps（活体裁剪）、NormCrop（5点对齐）、TemplateStore
+    detector/       ScrfdDetector
+    liveness/       MiniFASNetDetector
+    recognizer/     EdgeFaceRecognizer
+    pipeline/       FacePipeline（三模型串联）
+    engine/         FaceEngine 接口 + LocalEngine / RemoteEngine
+    service/        FaceEngineService（:ai 进程）
+    sync/           SemaphoreGate
+    metrics/        SystemStats、FrameStats（P50/P95 + CSV）
+    ui/             DebugDialog
+    config/         AppConfig
+  assets/models/    三个 ONNX 模型
+tools/              模型转换、golden 数据、CSV 统计、精度对比脚本
+docs/               路线、环境、调研、OS 设计、调试记录、基线、优化、验收、使用说明
+dist/               可安装 APK
 ```
-
-## 模型来源
-
-| 模型 | 仓库 | 状态 |
-|---|---|---|
-| SCRFD-500M-KPS | https://github.com/deepinsight/insightface | 待下载 |
-| EdgeFace-XXS | https://github.com/otroshi/edgeface | 待下载 |
-| MiniFASNetV2 | https://github.com/minivision-ai/Silent-Face-Anti-Spoofing | 待下载 |
-
-三个仓库许可证不同，交付时随代码附转换脚本并在本文件标注来源与许可。
 
 ## 已知限制
 
-- 仅支持 `arm64-v8a` 真机，模拟器不可用（无前摄、性能无参考价值）。
-- 依赖从阿里云镜像拉取；离线环境需预置 Gradle 缓存。
+1. **活体误判**：脸贴镜头过近（占画面 >60%）时，外扩 2.7 倍裁剪越界，可能被判为"攻击"。
+2. **单帧注册抖动**：已用 5 帧平均缓解，但极端姿态/光照下相似度仍会波动（0.3–0.9）。
+3. **模板不持久化**：注册信息存内存，重启 App 清空（后续可接 Room）。
+4. **检测输入 320**：`det_500m.onnx` 输出维度按 640 静态导出，喂 320 时 ORT 会打 shape 警告（结果正确）。
+5. **仅 arm64**：无 x86 支持，模拟器不可用。
+6. **性能数据**来自单台中端以上机型，换机型需重新标定。
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [00-环境与实施路线](docs/00-环境与实施路线.md) | 8 周路线与验收要点 |
+| [01-环境安装记录](docs/01-环境安装记录.md) | 本机环境、还原方法 |
+| [02-同类开源项目调研](docs/02-同类开源项目调研.md) | GitHub 同类项目对比 |
+| [03-操作系统机制设计](docs/03-操作系统机制设计.md) | 进程/线程/Binder/Semaphore 设计 + 答辩要点 |
+| [04-调试记录](docs/04-调试记录.md) | 真机调试过程与修复的问题 |
+| [05-基线数据与IO事件链](docs/05-基线数据与IO事件链.md) | 五段埋点、基线、Perfetto |
+| [06-优化对照](docs/06-优化对照.md) | 模型侧/系统侧优化实验 |
+| [07-验收对照表](docs/07-验收对照表.md) | 逐条对照实验要求 |
+| [08-使用说明](docs/08-使用说明.md) | 完整操作手册与排障 |
+| [09-PPT大纲](docs/09-PPT大纲.md) | 汇报 15–20 页大纲 |
+
+## 许可证
+
+代码采用 MIT 许可；**模型权重来自上游，遵循各自许可（多为非商用研究用途）**。
+本项目为课程作业，不对模型的商用可用性作任何保证。
