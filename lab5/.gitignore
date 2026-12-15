@@ -1,0 +1,29 @@
+*.iml
+.gradle/
+.kotlin/
+/local.properties
+.idea/
+.DS_Store
+/build
+/app/build
+/captures
+.externalNativeBuild
+.cxx
+*.apk
+*.aab
+*.hprof
+/tools/__pycache__/
+.venv/
+
+# 第三方参考源码与模型下载缓存（不进仓库）
+/refs/
+insightface-master.zip
+build_log.txt
+
+# Perfetto trace 等大文件产物
+/artifacts/
+
+# 发布包：只保留 release APK，调试版请本地 assembleDebug 构建
+!/dist/FaceLivenessApp-v1.0.0-release.apk
+/dist/*-debug.apk
+
