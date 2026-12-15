@@ -1,6 +1,6 @@
 # 操作系统实验：Git/Linux、Makefile、进程与区块链
 
-本仓库用于《操作系统》实验一（Git 与 Linux 操作基础）、实验二（编译原理基础与文本编辑器）、实验三（进程管理与进程同步）和实验四（简单区块链实现）的练习与过程记录。
+本仓库用于《操作系统》实验一（Git 与 Linux 操作基础）、实验二（编译原理基础与文本编辑器）、实验三（进程管理与进程同步）、实验四（简单区块链实现）以及综合实验五（Android 端侧轻量化 AI 人脸检测 / 识别 / 活体检测）的练习与过程记录。
 
 ## 实验环境
 
@@ -40,6 +40,11 @@ os-lab/
 │   └── task7_dining/
 └── lab4/
     └── simple_blockchain.py   # 简单区块链
+└── lab5/                      # 综合实验：Android 端侧人脸分析
+    ├── app/                   # Android 工程（Kotlin）
+    ├── dist/                  # release APK v1.0.0
+    ├── docs/                  # 实验文档与汇报 PPT
+    └── tools/                 # 模型转换 / 数据统计脚本
 ```
 
 ## 任务 1 完成情况
@@ -95,6 +100,23 @@ os-lab/
 - [x] 篡改区块数据后校验失败，验证哈希链的防篡改特性
 
 详见 [docs/lab4-blockchain.md](docs/lab4-blockchain.md)，代码见 `lab4/simple_blockchain.py`。
+
+## 综合实验（实验五）：Android 端侧人脸检测 / 识别 / 活体检测
+
+在 `lab5/` 目录下，基于 Android + ONNX Runtime 实现前摄实时：
+
+- **人脸检测**：SCRFD-500M-KPS（解码 + NMS + 5 关键点）
+- **人脸识别**：EdgeFace-XXS（5 点对齐 + 512 维特征 + 余弦匹配，注册 / 删除）
+- **活体检测**：MiniFASNetV2（3 类分类 + 5 帧平滑）
+- **操作系统机制**：双进程 `:ai` + AIDL/Binder、四类线程、线程池 1/2/4 对照、Semaphore 有界背压与丢帧
+- **可观测性**：五段埋点 + CSV + Perfetto、系统调试面板
+- **优化对照**：共享内存替代 JPEG、检测输入 640→320（端到端 P50 175→109 ms，FPS 6.2→10.8）
+
+安装包：`lab5/dist/FaceLivenessApp-v1.0.0-release.apk`（已签名，arm64，Android 8.1+）
+使用说明：`lab5/docs/08-使用说明.md`；验收对照：`lab5/docs/07-验收对照表.md`；
+汇报 PPT：`lab5/docs/实验汇报.pptx`；总说明：`lab5/README.md`。
+
+> 模型许可：SCRFD / EdgeFace 为非商用研究许可，MiniFASNet 为 Apache-2.0；本仓库仅用于课程学习。
 
 ## 常用命令
 
