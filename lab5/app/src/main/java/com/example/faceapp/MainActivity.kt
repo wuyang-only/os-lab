@@ -19,6 +19,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -86,7 +87,7 @@ class MainActivity : AppCompatActivity() {
     private var recThreshold = AppConfig.REC_THRESHOLD_DEFAULT
     private var frameNo = 0L
 
-    private val store = TemplateStore()
+    private lateinit var store: TemplateStore
     /** 最近若干帧的活体通过特征，用于多帧平均注册 */
     private val liveEmbeddings = ArrayDeque<FloatArray>()
 
@@ -131,9 +132,11 @@ class MainActivity : AppCompatActivity() {
 
         FrameStats.init(this)
         IpcLog.init(this)
+        store = TemplateStore(applicationContext)
 
         findViewById<Button>(R.id.btnRegister).setOnClickListener { onRegister() }
         findViewById<Button>(R.id.btnDelete).setOnClickListener { onDelete() }
+        findViewById<Button>(R.id.btnManage).setOnClickListener { showTemplateManager() }
         findViewById<Button>(R.id.btnDebug).setOnClickListener {
             DebugDialog(this) { recreate() }.show()
         }
@@ -411,6 +414,85 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    // ------------------------------------------------ 注册信息管理（持久化的本地 CRUD）
+
+    private fun showTemplateManager() {
+        val names = store.names()
+        if (names.isEmpty()) {
+            toast("暂无注册信息")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("注册信息管理（已保存 ${names.size} 人）")
+            .setItems(names.toTypedArray()) { _, which -> showTemplateActions(names[which]) }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun showTemplateActions(name: String) {
+        AlertDialog.Builder(this)
+            .setTitle("「$name」")
+            .setItems(arrayOf("修改姓名", "更新人脸模板", "删除")) { _, which ->
+                when (which) {
+                    0 -> showRenameDialog(name)
+                    1 -> updateTemplateFace(name)
+                    2 -> confirmDeleteTemplate(name)
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showRenameDialog(name: String) {
+        val input = EditText(this).apply {
+            setText(name)
+            setSelection(name.length)
+            hint = "新姓名"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("修改姓名")
+            .setView(input)
+            .setPositiveButton("保存") { _, _ ->
+                val newName = input.text.toString().trim()
+                when {
+                    newName.isEmpty() -> toast("姓名不能为空")
+                    newName == name -> toast("姓名未修改")
+                    store.rename(name, newName) -> {
+                        editName.setText(newName)
+                        toast("已改名为「$newName」")
+                    }
+                    else -> toast("改名失败：新姓名已存在")
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun updateTemplateFace(name: String) {
+        val samples = synchronized(liveEmbeddings) { liveEmbeddings.toList() }
+        if (samples.isEmpty()) {
+            toast("未检测到活体人脸，请正脸对镜头后再试")
+            return
+        }
+        val emb = averageEmbedding(samples)
+        if (store.updateEmbedding(name, emb)) {
+            toast("已更新「$name」的人脸模板（${samples.size} 帧平均）")
+        } else {
+            toast("更新失败：模板不存在")
+        }
+    }
+
+    private fun confirmDeleteTemplate(name: String) {
+        AlertDialog.Builder(this)
+            .setTitle("删除注册信息")
+            .setMessage("确定删除「$name」的本地注册信息？")
+            .setPositiveButton("删除") { _, _ ->
+                if (store.delete(name)) toast("已删除「$name」") else toast("模板不存在")
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
 
     // ------------------------------------------------ 帧转换
 

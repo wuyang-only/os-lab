@@ -115,7 +115,7 @@
 
 - 近距大脸被误判为攻击（附截图）
 - 单帧注册抖动 → 改多帧平均
-- 模板不持久化（重启丢失）
+- ~~模板不持久化（重启丢失）~~ → 现已实现持久化（`files/templates.json`，支持改名 / 更新人脸 / 删除）
 - det 320 触发 ORT shape 警告
 - 仅 arm64、无横屏布局
 - **一条经验**：切模式时 `session.close()` 与 `session.run()` 并发导致 SIGSEGV → 先 `awaitTermination` 再关
