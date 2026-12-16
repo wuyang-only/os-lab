@@ -22,8 +22,12 @@ object AppConfig {
     /** 跨进程传输方式：shm（零拷贝）或 jpeg（基线） */
     const val KEY_TRANSPORT = "transport"
 
+    /** 识别余弦阈值（教学数据集标定：同人最低 0.746，异人最高 0.301；0.31–0.74 区间 0 错，取 0.40 留余量） */
+    const val KEY_REC_THRESHOLD = "rec_threshold"
+
     const val DET_SIZE_DEFAULT = 320
     const val SKIP_DEFAULT = 1
+    const val REC_THRESHOLD_DEFAULT = 0.40f
     const val TRANSPORT_SHM = "shm"
     const val TRANSPORT_JPEG = "jpeg"
 

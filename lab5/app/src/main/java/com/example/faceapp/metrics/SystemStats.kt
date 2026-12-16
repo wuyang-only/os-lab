@@ -63,6 +63,7 @@ object SystemStats {
 
     @Synchronized
     fun recordIpcError() {
+        ipcCount++
         ipcErrors++
     }
 

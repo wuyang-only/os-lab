@@ -15,6 +15,9 @@
 /tools/__pycache__/
 .venv/
 
+# Office 打开文件产生的临时锁文件
+~$*
+
 # 第三方参考源码与模型下载缓存（不进仓库）
 /refs/
 insightface-master.zip

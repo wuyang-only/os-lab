@@ -58,6 +58,12 @@
             android:text="传输：共享内存 ↔ JPEG" />
 
         <Button
+            android:id="@+id/btnThreshold"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="识别阈值：0.30 → 0.35 → 0.40 → 0.45 → 0.50 → 0.60" />
+
+        <Button
             android:id="@+id/btnKill"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

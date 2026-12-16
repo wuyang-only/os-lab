@@ -14,6 +14,7 @@ import com.example.faceapp.core.FaceBox
 import com.example.faceapp.ipc.EngineReply
 import com.example.faceapp.ipc.FrameParcel
 import com.example.faceapp.ipc.IFaceEngine
+import com.example.faceapp.metrics.IpcLog
 import com.example.faceapp.metrics.SystemStats
 import com.example.faceapp.service.FaceEngineService
 import java.io.ByteArrayOutputStream
@@ -132,6 +133,12 @@ class RemoteEngine(
         val s = stub
         if (s == null) {
             maybeRebind()
+            val now = SystemClock.elapsedRealtime()
+            IpcLog.record(
+                requestId, now, 0, 0, SystemStats.servicePid,
+                EngineReply.CODE_NOT_READY, "推理服务未连接",
+                0, 0, 0, 0,
+            )
             return error(EngineReply.CODE_NOT_READY, "推理服务未连接", requestId)
         }
 
@@ -165,9 +172,21 @@ class RemoteEngine(
         val future = callExecutor.submit<EngineReply> { s.infer(frame) }
         return try {
             val r = future.get(IPC_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            val transfer = (r.recvTimeMs - sendTime).coerceAtLeast(0)
-            val service = (r.doneTimeMs - r.recvTimeMs).coerceAtLeast(0)
-            SystemStats.recordIpc(r.doneTimeMs - sendTime, transfer, service, encodeMs)
+            val total = if (r.doneTimeMs > 0) (r.doneTimeMs - sendTime).coerceAtLeast(0) else 0L
+            val transfer = if (r.recvTimeMs > 0) (r.recvTimeMs - sendTime).coerceAtLeast(0) else 0L
+            val service = if (r.recvTimeMs > 0 && r.doneTimeMs > 0) {
+                (r.doneTimeMs - r.recvTimeMs).coerceAtLeast(0)
+            } else 0L
+            if (r.code == EngineReply.CODE_OK) {
+                SystemStats.recordIpc(total, transfer, service, encodeMs)
+            } else {
+                // 服务端返回业务错误（如模型未就绪/解码失败），不计入成功时延样本
+                SystemStats.recordIpcError()
+            }
+            IpcLog.record(
+                r.requestId, sendTime, r.recvTimeMs, r.doneTimeMs, r.servicePid,
+                r.code, r.message, encodeMs, transfer, service, total,
+            )
             EngineOutput(
                 code = r.code,
                 message = r.message,
@@ -185,19 +204,35 @@ class RemoteEngine(
         } catch (e: TimeoutException) {
             future.cancel(true)
             SystemStats.recordIpcError()
-            error(EngineReply.CODE_TIMEOUT, "IPC 超时（>${IPC_TIMEOUT_MS}ms）", requestId)
+            val msg = "IPC 超时（>${IPC_TIMEOUT_MS}ms）"
+            IpcLog.record(
+                requestId, sendTime, 0, 0, SystemStats.servicePid,
+                EngineReply.CODE_TIMEOUT, msg, encodeMs, 0, 0, 0,
+            )
+            error(EngineReply.CODE_TIMEOUT, msg, requestId)
         } catch (e: ExecutionException) {
             SystemStats.recordIpcError()
-            error(EngineReply.CODE_ERROR, "服务异常：${e.cause?.javaClass?.simpleName ?: "unknown"}", requestId)
+            val msg = "服务异常：${e.cause?.javaClass?.simpleName ?: "unknown"}"
+            IpcLog.record(
+                requestId, sendTime, 0, 0, SystemStats.servicePid,
+                EngineReply.CODE_ERROR, msg, encodeMs, 0, 0, 0,
+            )
+            error(EngineReply.CODE_ERROR, msg, requestId)
         } catch (e: Exception) {
             SystemStats.recordIpcError()
-            error(EngineReply.CODE_ERROR, "IPC 失败：${e.message}", requestId)
+            val msg = "IPC 失败：${e.message}"
+            IpcLog.record(
+                requestId, sendTime, 0, 0, SystemStats.servicePid,
+                EngineReply.CODE_ERROR, msg, encodeMs, 0, 0, 0,
+            )
+            error(EngineReply.CODE_ERROR, msg, requestId)
         }
     }
 
     private fun error(code: Int, msg: String, reqId: Long) = EngineOutput(
         code = code, message = msg, requestId = reqId,
-        recvTimeMs = 0, doneTimeMs = 0, servicePid = -1,
+        recvTimeMs = 0, doneTimeMs = 0,
+        servicePid = if (SystemStats.servicePid > 0) SystemStats.servicePid else -1,
         faces = emptyList(), detMs = 0, liveMs = 0, recMs = 0,
     )
 

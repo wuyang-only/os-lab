@@ -1,0 +1,4 @@
+pool,runs,frames_total,elapsed_s_total,fps_mean,fps_sd,ai_cpu_pct_mean,main_cpu_pct_mean,app_cpu_pct_mean,app_cpu_pct_sd,system_cpu_pct_mean,jank_pct_mean,jank_pct_sd,gfx_p95_ms_mean,total_p50_ms,total_p95_ms,queue_p50_ms,queue_p95_ms,infer_p50_ms,infer_p95_ms,ui_p50_ms,ui_p95_ms,det_ms_mean,live_ms_mean,rec_ms_mean,face_count_mean
+1,3,420,47.99,8.75,0.02,299.8,172.8,472.6,5.4,59.1,15.57,4.19,18.0,133.0,152.0,0.0,1.0,91.3,108.0,10.0,16.3,28.0,8.2,14.0,1.0
+2,3,480,51.15,9.39,0.13,375.1,182.8,557.8,29.8,69.7,44.49,2.66,26.0,235.0,275.7,0.0,3.0,182.7,217.7,14.0,21.3,41.9,11.5,17.1,1.0
+4,3,480,52.27,9.19,0.16,374.2,183.9,558.1,45.4,69.8,48.83,2.32,28.7,452.3,524.7,0.0,2.0,398.7,469.3,14.7,21.0,43.1,11.6,17.9,1.0

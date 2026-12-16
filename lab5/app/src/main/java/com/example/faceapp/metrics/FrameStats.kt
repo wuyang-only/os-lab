@@ -36,12 +36,23 @@ object FrameStats {
             val f = File(dir, "frame_trace.csv")
             val fresh = !f.exists()
             writer = FileWriter(f, true)
-            if (fresh) writer?.append("req_id,total_ms,queue_ms,infer_ms,ui_ms\n")
+            if (fresh) writer?.append("req_id,total_ms,queue_ms,infer_ms,ui_ms,det_ms,live_ms,rec_ms,face_count,code\n")
             csvPath = f.absolutePath
         }
     }
 
-    fun add(reqId: Long, total: Long, queue: Long, infer: Long, ui: Long) {
+    fun add(
+        reqId: Long,
+        total: Long,
+        queue: Long,
+        infer: Long,
+        ui: Long,
+        det: Int = 0,
+        live: Int = 0,
+        rec: Int = 0,
+        faceCount: Int = 0,
+        code: Int = 0,
+    ) {
         synchronized(lock) {
             totals.addLast(total); queues.addLast(queue); infers.addLast(infer); uis.addLast(ui)
             while (totals.size > CAP) {
@@ -53,7 +64,12 @@ object FrameStats {
                 p95 = longArrayOf(pct(totals, 95), pct(queues, 95), pct(infers, 95), pct(uis, 95))
             }
             runCatching {
-                writer?.append(String.format(Locale.US, "%d,%d,%d,%d,%d\n", reqId, total, queue, infer, ui))
+                writer?.append(
+                    String.format(
+                        Locale.US, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+                        reqId, total, queue, infer, ui, det, live, rec, faceCount, code,
+                    )
+                )
                 if (++pending >= 20) { writer?.flush(); pending = 0 }
             }
         }

@@ -1,0 +1,54 @@
+{
+  "note": "教学测试集（公开样例 + 固定光度增广），结论仅适用于教学数据集，不代表真实场景泛化性能",
+  "detection": {
+    "protocol": "4 张基础图（t1 的 6 张脸 + T1/F1/F2 各 1 张），每张 5 个光度变体；参考框来自 det640/golden，IoU>=0.5",
+    "per_size": {
+      "640": {
+        "images": 20,
+        "face_instances": 45,
+        "recall": 1.0,
+        "precision": 1.0,
+        "mean_score": 0.8478
+      },
+      "320": {
+        "images": 20,
+        "face_instances": 45,
+        "recall": 1.0,
+        "precision": 1.0,
+        "mean_score": 0.812
+      }
+    }
+  },
+  "recognition": {
+    "protocol": "t1.jpg 的 6 个身份，每个身份 8 个对齐后增广样本（光度 + 旋转/平移/缩放，模拟对齐误差）；余弦阈值扫描",
+    "same_pairs": 168,
+    "diff_pairs": 960,
+    "same_similarity_mean": 0.9263,
+    "same_similarity_min": 0.7459,
+    "diff_similarity_mean": 0.0466,
+    "diff_similarity_max": 0.3012,
+    "eer_threshold": 0.31,
+    "eer_far": 0.0,
+    "eer_frr": 0.0,
+    "far_le_1pct_min_threshold": 0.28,
+    "far_le_1pct_far": 0.00625,
+    "far_le_1pct_frr": 0.0,
+    "far_zero_min_threshold": 0.31,
+    "at_040": {
+      "far": 0.0,
+      "frr": 0.0,
+      "far_pairs": 0,
+      "frr_pairs": 0
+    }
+  },
+  "liveness": {
+    "protocol": "t1(6 张真人脸)+T1(真人)+F1/F2(攻击)，每张 5 个光度变体；SCRFD 检测 + 2.7x crop + MiniFASNetV2 单帧",
+    "total": 45,
+    "correct": 35,
+    "accuracy": 0.7778,
+    "live_recall": 0.7143,
+    "attack_reject_rate": 1.0,
+    "live_real_prob_mean": 0.7506,
+    "attack_real_prob_mean": 0.0061
+  }
+}

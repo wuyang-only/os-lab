@@ -20,6 +20,7 @@ import com.example.faceapp.R
 import com.example.faceapp.config.AppConfig
 import com.example.faceapp.ipc.IFaceEngine
 import com.example.faceapp.metrics.FrameStats
+import com.example.faceapp.metrics.IpcLog
 import com.example.faceapp.metrics.SystemStats
 import com.example.faceapp.service.FaceEngineService
 
@@ -106,9 +107,21 @@ class DebugDialog(
             dismiss()
             onConfigChanged()
         }
+
+        // 识别阈值：按标定结果切换，便于现场展示不同阈值下的未知/命中变化
+        findViewById<Button>(R.id.btnThreshold).setOnClickListener {
+            val p = activity.getSharedPreferences(AppConfig.PREFS, Context.MODE_PRIVATE)
+            val cur = p.getFloat(AppConfig.KEY_REC_THRESHOLD, AppConfig.REC_THRESHOLD_DEFAULT)
+            val candidates = floatArrayOf(0.30f, 0.35f, 0.40f, 0.45f, 0.50f, 0.60f)
+            val next = candidates.firstOrNull { it > cur + 1e-4f } ?: candidates[0]
+            p.edit().putFloat(AppConfig.KEY_REC_THRESHOLD, next).apply()
+            dismiss()
+            onConfigChanged()
+        }
         findViewById<Button>(R.id.btnReset).setOnClickListener { SystemStats.resetIpc() }
         findViewById<Button>(R.id.btnClearTrace).setOnClickListener {
             FrameStats.resetCsv(activity)
+            IpcLog.resetCsv(activity)
             SystemStats.resetIpc()
         }
         findViewById<Button>(R.id.btnClose).setOnClickListener { dismiss() }
@@ -145,7 +158,8 @@ class DebugDialog(
             val detSize = cfg.getInt(AppConfig.KEY_DET_SIZE, AppConfig.DET_SIZE_DEFAULT)
             val skip = cfg.getInt(AppConfig.KEY_SKIP, AppConfig.SKIP_DEFAULT)
             val transport = cfg.getString(AppConfig.KEY_TRANSPORT, AppConfig.TRANSPORT_SHM)
-            appendLine("配置：det=$detSize · 跳帧 $skip · 传输 ${if (transport == AppConfig.TRANSPORT_SHM) "共享内存" else "JPEG"}")
+            val recThreshold = cfg.getFloat(AppConfig.KEY_REC_THRESHOLD, AppConfig.REC_THRESHOLD_DEFAULT)
+            appendLine("配置：det=$detSize · 跳帧 $skip · 阈值 ${"%.2f".format(recThreshold)} · 传输 ${if (transport == AppConfig.TRANSPORT_SHM) "共享内存" else "JPEG"}")
             appendLine()
             appendLine("===== IPC（Binder）=====")
             appendLine("请求次数：${s.ipcCount}")
@@ -158,6 +172,7 @@ class DebugDialog(
             appendLine("传输 send→recv：平均 ${"%.1f".format(s.ipcTransferAvg)} · P50 ${s.ipcTransferP50} ms")
             appendLine("服务 recv→done：平均 ${"%.1f".format(s.ipcServiceAvg)} · P50 ${s.ipcServiceP50} ms（含解码+推理）")
             if (s.lastError.isNotEmpty()) appendLine("最近错误：${s.lastError}")
+            appendLine("IPC CSV：${IpcLog.csvPath}")
             appendLine()
             appendLine("===== 每帧五段耗时（P50 / P95）=====")
             val p50 = FrameStats.p50

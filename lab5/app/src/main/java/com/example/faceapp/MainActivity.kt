@@ -34,6 +34,7 @@ import com.example.faceapp.engine.LocalEngine
 import com.example.faceapp.engine.RemoteEngine
 import com.example.faceapp.liveness.MiniFASNetDetector
 import com.example.faceapp.metrics.FrameStats
+import com.example.faceapp.metrics.IpcLog
 import com.example.faceapp.metrics.SystemStats
 import com.example.faceapp.pipeline.FacePipeline
 import com.example.faceapp.sync.SemaphoreGate
@@ -58,7 +59,6 @@ class MainActivity : AppCompatActivity() {
         const val KEY_DUAL = AppConfig.KEY_DUAL
         const val KEY_POOL = AppConfig.KEY_POOL
         const val KEY_BOUNDED = AppConfig.KEY_BOUNDED
-        private const val REC_THRESHOLD = 0.4f
         /** 注册时用最近多少帧特征做平均 */
         private const val REGISTER_FRAMES = 5
     }
@@ -83,6 +83,7 @@ class MainActivity : AppCompatActivity() {
     private var detSize = AppConfig.DET_SIZE_DEFAULT
     private var skipFrames = AppConfig.SKIP_DEFAULT
     private var transport = AppConfig.TRANSPORT_SHM
+    private var recThreshold = AppConfig.REC_THRESHOLD_DEFAULT
     private var frameNo = 0L
 
     private val store = TemplateStore()
@@ -126,8 +127,10 @@ class MainActivity : AppCompatActivity() {
         detSize = p.getInt(AppConfig.KEY_DET_SIZE, AppConfig.DET_SIZE_DEFAULT)
         skipFrames = p.getInt(AppConfig.KEY_SKIP, AppConfig.SKIP_DEFAULT)
         transport = p.getString(AppConfig.KEY_TRANSPORT, AppConfig.TRANSPORT_DEFAULT) ?: AppConfig.TRANSPORT_DEFAULT
+        recThreshold = p.getFloat(AppConfig.KEY_REC_THRESHOLD, AppConfig.REC_THRESHOLD_DEFAULT)
 
         FrameStats.init(this)
+        IpcLog.init(this)
 
         findViewById<Button>(R.id.btnRegister).setOnClickListener { onRegister() }
         findViewById<Button>(R.id.btnDelete).setOnClickListener { onDelete() }
@@ -260,13 +263,17 @@ class MainActivity : AppCompatActivity() {
     ) {
         val faces = out.faces
         val largest = faces.maxByOrNull { it.box.area }
+        val errorMsg = if (out.code != 0) out.message.ifBlank { "推理错误(${out.code})" } else ""
 
-        var liveText = "无人脸"
-        var recText = ""
+        var liveText = if (errorMsg.isNotEmpty()) "推理失败" else "无人脸"
+        var recText = errorMsg
         var boxColor = Color.rgb(0, 255, 120)
         var isLive = false
 
-        if (largest == null) {
+        if (errorMsg.isNotEmpty()) {
+            SystemStats.lastError = errorMsg
+            synchronized(liveEmbeddings) { liveEmbeddings.clear() }
+        } else if (largest == null) {
             synchronized(liveEmbeddings) { liveEmbeddings.clear() }
         } else {
             val lp = largest.liveProbs
@@ -288,8 +295,8 @@ class MainActivity : AppCompatActivity() {
                 val m = store.match(largest.embedding)
                 recText = when {
                     m == null -> "识别：未知（模板库为空）"
-                    m.similarity >= REC_THRESHOLD -> "识别：${m.name}（${"%.2f".format(m.similarity)}）"
-                    else -> "识别：低于阈值 ${m.name} ${"%.2f".format(m.similarity)}"
+                    m.similarity >= recThreshold -> "识别：${m.name}（${"%.2f".format(m.similarity)}）"
+                    else -> "识别：低于阈值 ${"%.2f".format(recThreshold)}（${m.name} ${"%.2f".format(m.similarity)}）"
                 }
             } else {
                 if (!isLive) recText = "活体未通过 → 跳过识别"
@@ -316,7 +323,7 @@ class MainActivity : AppCompatActivity() {
             Trace.endSection()
             val t4 = SystemClock.elapsedRealtime() // UI 显示完成
             Trace.endAsyncSection("frame", reqId.toInt())
-            FrameStats.add(reqId, t4 - t0, t2 - t1, t3 - t2, t4 - t3)
+            FrameStats.add(reqId, t4 - t0, t2 - t1, t3 - t2, t4 - t3, out.detMs, out.liveMs, out.recMs, faces.size, out.code)
         }
     }
 
@@ -350,14 +357,14 @@ class MainActivity : AppCompatActivity() {
         val p95 = FrameStats.p95
         val text = buildString {
             appendLine("${if (dual) "双进程" else "单进程"} · 推理 PID ${out.servicePid} · 本进程 ${Process.myPid()}")
-            appendLine("人脸 $faceCount · 已注册 ${store.size()} · 池 $poolSize · ${if (bounded) "有界" else "无限流"} · det=$detSize · 跳帧 ${skipFrames} · ${if (dual) if (transport == AppConfig.TRANSPORT_SHM) "共享内存" else "JPEG" else "—"}")
+            appendLine("人脸 $faceCount · 已注册 ${store.size()} · 池 $poolSize · ${if (bounded) "有界" else "无限流"} · 阈值 ${"%.2f".format(recThreshold)} · det=$detSize · 跳帧 ${skipFrames} · ${if (dual) if (transport == AppConfig.TRANSPORT_SHM) "共享内存" else "JPEG" else "—"}")
             appendLine(liveText)
             if (recText.isNotEmpty()) appendLine(recText)
             appendLine("检测 ${out.detMs} · 活体 ${out.liveMs} · 识别 ${out.recMs} ms · FPS ${"%.1f".format(fps)}")
             appendLine("在途 ${g?.inFlight ?: 0} · 许可 ${g?.availablePermits() ?: -1} · 处理 ${g?.processed?.get() ?: 0} · 丢帧 ${g?.dropped?.get() ?: 0} · 跳帧 ${g?.skipped?.get() ?: 0}")
             appendLine("P50 总 ${p50[0]} · 排队 ${p50[1]} · 推理 ${p50[2]} · UI ${p50[3]} ms")
             appendLine("P95 总 ${p95[0]} · 排队 ${p95[1]} · 推理 ${p95[2]} · UI ${p95[3]} ms")
-            if (dual) appendLine("IPC ${SystemStats.ipcCount} 次 · 编码 ${"%.1f".format(SystemStats.ipcEncodeAvg)} · 传输 ${"%.1f".format(SystemStats.ipcTransferAvg)} · 服务 ${"%.1f".format(SystemStats.ipcServiceAvg)} ms")
+            if (dual) appendLine("IPC ${SystemStats.ipcCount} 次 · 失败 ${SystemStats.ipcErrors} · 编码 ${"%.1f".format(SystemStats.ipcEncodeAvg)} · 传输 ${"%.1f".format(SystemStats.ipcTransferAvg)} · 服务 ${"%.1f".format(SystemStats.ipcServiceAvg)} ms")
         }
         mainHandler.post { textStats.text = text }
     }
